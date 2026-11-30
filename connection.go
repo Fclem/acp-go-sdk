@@ -215,9 +215,12 @@ type Connection struct {
 	strictResponses bool
 
 	mu                   sync.Mutex
-	writeMu              sync.Mutex
+	writeGate            chan struct{}
+	writeBroken          atomic.Bool
 	nextID               atomic.Uint64
 	pending              map[string]*pendingResponse
+	pendingBounded       map[string]*BoundedExtensionRequest
+	hasPendingBounded    atomic.Bool
 	inflight             map[string]context.CancelCauseFunc
 	pendingCancelRequest []string
 	cancelRequestSignal  chan struct{}
@@ -270,6 +273,7 @@ func newConnection(handler MethodHandler, peerInput io.Writer, peerOutput io.Rea
 		r:                      peerOutput,
 		handler:                handler,
 		strictResponses:        options.strictResponses,
+		writeGate:              make(chan struct{}, 1),
 		pending:                make(map[string]*pendingResponse),
 		inflight:               make(map[string]context.CancelCauseFunc),
 		cancelRequestSignal:    make(chan struct{}, 1),
@@ -568,6 +572,10 @@ func (c *Connection) receive() {
 			c.shutdownReceive(cause)
 			return
 		}
+		if c.writeBroken.Load() {
+			c.shutdownReceive(context.Cause(c.ctx))
+			return
+		}
 		if len(bytes.TrimSpace(line)) == 0 {
 			continue
 		}
@@ -577,6 +585,9 @@ func (c *Connection) receive() {
 			err = msg.unmarshalStrict(line)
 		} else {
 			err = json.Unmarshal(line, &msg)
+		}
+		if msg.ID != nil && (msg.Method == "" || c.hasPendingBounded.Load()) && c.handleResponse(&msg, line, err) {
+			continue
 		}
 		if err != nil {
 			c.logInboundError("failed to parse incoming message", err, "raw", line)
@@ -591,8 +602,6 @@ func (c *Connection) receive() {
 		}
 
 		switch {
-		case msg.ID != nil && msg.Method == "":
-			c.handleResponse(&msg)
 		case msg.Method != "":
 			if msg.ID != nil {
 				idKey, err := canonicalJSONRPCIDKey(*msg.ID)
@@ -752,15 +761,28 @@ func (c *Connection) processNotifications() {
 	}
 }
 
-func (c *Connection) handleResponse(msg *anyMessage) {
+func (c *Connection) handleResponse(msg *anyMessage, line []byte, decodeErr error) bool {
 	idStr, err := canonicalJSONRPCIDKey(*msg.ID)
 	if err != nil {
+		if msg.Method != "" || decodeErr != nil {
+			return false
+		}
 		c.logInboundError("failed to canonicalize response id", err, "id", *msg.ID)
 		idStr = string(*msg.ID)
 	}
 
 	c.mu.Lock()
 	pr := c.pending[idStr]
+	if pr == nil {
+		if bounded := c.pendingBounded[idStr]; bounded != nil {
+			c.mu.Unlock()
+			return c.handleBoundedResponse(bounded, msg.Method, line)
+		}
+	}
+	if msg.Method != "" || decodeErr != nil {
+		c.mu.Unlock()
+		return false
+	}
 	if pr != nil {
 		delete(c.pending, idStr)
 	}
@@ -777,6 +799,7 @@ func (c *Connection) handleResponse(msg *anyMessage) {
 		c.notifyMu.Unlock()
 		pr.ch <- responseEnvelope{msg: *msg, notificationWatermark: watermark}
 	}
+	return true
 }
 
 // markRemoteErrorEnvelope records response provenance for an error envelope
@@ -867,8 +890,11 @@ func (c *Connection) sendMessage(msg anyMessage) error {
 	}
 	b = append(b, '\n')
 
-	c.writeMu.Lock()
-	defer c.writeMu.Unlock()
+	c.writeGate <- struct{}{}
+	defer func() { <-c.writeGate }()
+	if c.writeBroken.Load() {
+		return ErrPeerDisconnected
+	}
 	_, err = c.w.Write(b)
 	return err
 }

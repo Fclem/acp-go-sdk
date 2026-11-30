@@ -1,0 +1,263 @@
+package acp
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"sync"
+	"time"
+)
+
+// BoundedExtensionRequest tracks the response to an extension request. The
+// caller must Close it when it no longer needs a response.
+type BoundedExtensionRequest struct {
+	conn            *Connection
+	id              string
+	replies         chan boundedExtensionReply
+	closed          chan struct{}
+	once            sync.Once
+	replyMu         sync.Mutex
+	lateReply       boundedExtensionReply // waiter only
+	invalidReported bool                  // receive goroutine only
+}
+
+// RequestNotSentError proves that the underlying writer was never called for
+// this request. A write error, including a write deadline, is not that proof.
+type RequestNotSentError struct{ cause error }
+
+func (e *RequestNotSentError) Error() string { return "request not sent: " + e.cause.Error() }
+func (e *RequestNotSentError) Unwrap() error { return e.cause }
+
+// ErrBoundedWriteUnsupported indicates that the writer does not support a
+// write deadline.
+var ErrBoundedWriteUnsupported = errors.New("writer does not support bounded writes")
+
+type writeDeadlineSetter interface {
+	SetWriteDeadline(time.Time) error
+}
+
+// SupportsBoundedExtensionRequests reports whether the writer accepts a write
+// deadline. Call during initialization, before advertising bounded delivery.
+func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Context) bool {
+	w, ok := c.conn.w.(writeDeadlineSetter)
+	if !ok || c.conn.acquireWriter(ctx) != nil {
+		return false
+	}
+	defer func() { <-c.conn.writeGate }()
+	return w.SetWriteDeadline(time.Time{}) == nil
+}
+
+func (c *Connection) acquireWriter(ctx context.Context) error {
+	select {
+	case c.writeGate <- struct{}{}:
+		if err := ctx.Err(); err != nil {
+			<-c.writeGate
+			return err
+		}
+		if c.ctx.Err() != nil {
+			<-c.writeGate
+			return ErrPeerDisconnected
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-c.Done():
+		return ErrPeerDisconnected
+	}
+}
+
+// BeginBoundedExtension writes an underscore-prefixed request and returns its
+// strictly validated response handle. ctx must have a deadline. beforeWrite
+// runs after writer admission and may acquire an owner guard and return its
+// release function. It must honor ctx and must not call back into the
+// connection. The guard is released before this method returns.
+// A write error returns a handle when bytes may have reached the peer;
+// that handle is for late correlation, not for proving non-admission.
+//
+// The connection borrows its streams. If a partial write invalidates framing,
+// Done closes; the owner remains responsible for closing the streams.
+func (c *ClientSideConnection) BeginBoundedExtension(ctx context.Context, method string, params any, beforeWrite func(context.Context) (release func(), err error)) (*BoundedExtensionRequest, error) {
+	if err := validateExtensionMethodName(method); err != nil {
+		return nil, &RequestNotSentError{err}
+	}
+	msg, id, err := c.conn.prepareRequest(method, params)
+	if err != nil {
+		return nil, &RequestNotSentError{err}
+	}
+	frame, err := json.Marshal(msg)
+	if err != nil {
+		return nil, &RequestNotSentError{err}
+	}
+	frame = append(frame, '\n')
+	r := &BoundedExtensionRequest{
+		conn: c.conn, id: id, replies: make(chan boundedExtensionReply, 2), closed: make(chan struct{}),
+	}
+	started, err := c.conn.writeBoundedExtension(ctx, frame, r, beforeWrite)
+	if !started {
+		r.Close()
+		return nil, err
+	}
+	return r, err
+}
+
+func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r *BoundedExtensionRequest, beforeWrite func(context.Context) (func(), error)) (started bool, err error) {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return false, &RequestNotSentError{errors.New("bounded extension requires a context deadline")}
+	}
+	w, ok := c.w.(writeDeadlineSetter)
+	if !ok {
+		return false, &RequestNotSentError{ErrBoundedWriteUnsupported}
+	}
+	if err := c.acquireWriter(ctx); err != nil {
+		return false, &RequestNotSentError{err}
+	}
+	defer func() { <-c.writeGate }()
+
+	if err := w.SetWriteDeadline(deadline); err != nil {
+		return false, &RequestNotSentError{fmt.Errorf("%w: %w", ErrBoundedWriteUnsupported, err)}
+	}
+	defer func() {
+		if clearErr := w.SetWriteDeadline(time.Time{}); clearErr != nil {
+			c.invalidateWriter(clearErr)
+			if err == nil {
+				err = clearErr
+			}
+		}
+	}()
+	if err := c.checkWriteAdmission(ctx, deadline); err != nil {
+		return false, &RequestNotSentError{err}
+	}
+	if beforeWrite != nil {
+		release, err := beforeWrite(ctx)
+		if release != nil {
+			defer release()
+		}
+		if err != nil {
+			return false, &RequestNotSentError{err}
+		}
+	}
+
+	c.mu.Lock()
+	if c.pendingBounded == nil {
+		c.pendingBounded = make(map[string]*BoundedExtensionRequest)
+	}
+	c.pendingBounded[r.id] = r
+	c.hasPendingBounded.Store(true)
+	c.mu.Unlock()
+	if err := c.checkWriteAdmission(ctx, deadline); err != nil {
+		return false, &RequestNotSentError{err}
+	}
+
+	n, err := c.w.Write(frame)
+	if err == nil && n != len(frame) {
+		err = io.ErrShortWrite
+	}
+	if err != nil && n > 0 && n < len(frame) {
+		c.invalidateWriter(err)
+	}
+	return true, err
+}
+
+func (c *Connection) checkWriteAdmission(ctx context.Context, deadline time.Time) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if !time.Now().Before(deadline) {
+		return context.DeadlineExceeded
+	}
+	if c.ctx.Err() != nil {
+		return ErrPeerDisconnected
+	}
+	return nil
+}
+
+func (c *Connection) invalidateWriter(err error) {
+	c.writeBroken.Store(true)
+	c.cancel(err)
+}
+
+// Wait observes the response without waiting for preceding notifications to
+// drain. Timing out does not send cancellation or retire the request: the
+// owner can call Wait again for a late reply. Use one waiter at a time.
+// A response validated before the wait's deadline can be read after it.
+// A malformed correlated reply returns a local RequestError without retiring
+// the request. The first valid envelope ends correlation.
+func (r *BoundedExtensionRequest) Wait(ctx context.Context) (json.RawMessage, error) {
+	select {
+	case <-r.closed:
+		return nil, context.Canceled
+	default:
+	}
+	if ctx.Err() == context.Canceled {
+		return nil, context.Canceled
+	}
+	if !r.lateReply.observed.IsZero() {
+		return r.takeReply(ctx, r.lateReply, true)
+	}
+	select {
+	case <-r.closed:
+		return nil, context.Canceled
+	case resp, ok := <-r.replies:
+		return r.takeReply(ctx, resp, ok)
+	case <-ctx.Done():
+		return r.drainReply(ctx, ctx.Err())
+	case <-r.conn.Done():
+		return r.drainReply(ctx, ErrPeerDisconnected)
+	}
+}
+
+func (r *BoundedExtensionRequest) drainReply(ctx context.Context, wakeErr error) (json.RawMessage, error) {
+	r.replyMu.Lock()
+	defer r.replyMu.Unlock()
+	select {
+	case resp, ok := <-r.replies:
+		return r.takeReply(ctx, resp, ok)
+	default:
+		return nil, wakeErr
+	}
+}
+
+func (r *BoundedExtensionRequest) takeReply(ctx context.Context, reply boundedExtensionReply, ok bool) (json.RawMessage, error) {
+	if !ok {
+		return nil, io.EOF
+	}
+	if ctx.Err() == context.Canceled {
+		r.lateReply = reply
+		return nil, context.Canceled
+	}
+	if deadline, bounded := ctx.Deadline(); bounded && !reply.observed.Before(deadline) {
+		r.lateReply = reply
+		return nil, context.DeadlineExceeded
+	}
+	r.lateReply = boundedExtensionReply{}
+	if reply.err != nil {
+		return nil, reply.err
+	}
+	return reply.result, nil
+}
+
+// Close retires the correlation and wakes a waiter. It does not cancel remote
+// work. It is safe to call more than once or concurrently with Wait.
+func (r *BoundedExtensionRequest) Close() {
+	r.once.Do(func() {
+		close(r.closed)
+		r.retireResponse()
+	})
+}
+
+func (r *BoundedExtensionRequest) retireResponse() bool {
+	c := r.conn
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.pendingBounded[r.id] != r {
+		return false
+	}
+	delete(c.pendingBounded, r.id)
+	if len(c.pendingBounded) == 0 {
+		c.hasPendingBounded.Store(false)
+	}
+	return true
+}
