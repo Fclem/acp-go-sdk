@@ -73,11 +73,13 @@ func (c *Connection) findBoundedResponse(line []byte) *BoundedExtensionRequest {
 		}
 		key := line[:end]
 		line = bytes.TrimLeft(line[end:], " \t\r\n")
-		if len(line) == 0 || line[0] != ':' {
-			return nil
+		hasColon := len(line) != 0 && line[0] == ':'
+		if hasColon {
+			line = bytes.TrimLeft(line[1:], " \t\r\n")
 		}
-		line = bytes.TrimLeft(line[1:], " \t\r\n")
-		if isResponseIDKey(key) {
+		// If the colon is missing, skip the value to recover a later ID.
+		// Never correlate on a key that lacks its own colon.
+		if hasColon && isResponseIDKey(key) {
 			if id, err := canonicalJSONRPCIDKey(numericResponseIDToken(line)); err == nil {
 				c.mu.Lock()
 				r := c.pendingBounded[id]

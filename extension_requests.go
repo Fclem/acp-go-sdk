@@ -246,8 +246,10 @@ func (c *Connection) invalidateWriter(err error) {
 // Timing out does not send cancellation or retire the request: the owner can
 // call Wait again for a late reply. Use one waiter at a time.
 // A response validated before the wait's deadline can be read after it.
-// A malformed correlated reply returns a local RequestError without retiring
-// the request. The first valid envelope ends correlation.
+// When the receiver can identify the pending ID in a malformed reply, Wait
+// reports a local RequestError without retiring the request. Syntax errors
+// can prevent ID discovery; such frames do not settle the request.
+// The first valid envelope ends correlation.
 func (r *BoundedExtensionRequest) Wait(ctx context.Context) (json.RawMessage, error) {
 	select {
 	case <-r.closed:

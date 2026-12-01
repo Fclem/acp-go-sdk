@@ -219,9 +219,10 @@ The handle validates responses for this request only, rejecting case aliases
 and duplicate fields and requiring JSON whitespace after the closing brace.
 A malformed response with a pending bounded ID cannot complete an ordinary
 call through a conflicting ID. Only frames with a pending bounded ID undergo
-the extra envelope decode. A malformed correlated reply reports a local error
-without discarding correlation. A wait timeout likewise leaves correlation
-active without canceling the peer, so callers can observe a late response.
+the extra envelope decode. Malformed replies report a local error when the
+receiver can identify the pending ID. Syntax errors can prevent that lookup.
+Neither malformed replies nor wait timeouts discard correlation or cancel
+the peer, so callers can observe a late response.
 Bounded waits do not wait for preceding notifications to finish once the
 reply is read. Inbound byte-budget backpressure can still pause the shared
 receiver before it reads the reply; do not rely on independent reply progress
