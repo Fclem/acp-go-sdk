@@ -77,12 +77,8 @@ func (c *Connection) findBoundedResponse(line []byte) *BoundedExtensionRequest {
 			return nil
 		}
 		line = bytes.TrimLeft(line[1:], " \t\r\n")
-		end = jsonFieldEnd(line)
-		if end == 0 {
-			return nil
-		}
 		if isResponseIDKey(key) {
-			if id, err := canonicalJSONRPCIDKey(line[:end]); err == nil {
+			if id, err := canonicalJSONRPCIDKey(numericResponseIDToken(line)); err == nil {
 				c.mu.Lock()
 				r := c.pendingBounded[id]
 				c.mu.Unlock()
@@ -91,11 +87,23 @@ func (c *Connection) findBoundedResponse(line []byte) *BoundedExtensionRequest {
 				}
 			}
 		}
-		if end == len(line) || line[end] != ',' {
+		end = jsonFieldEnd(line)
+		if end == 0 || end == len(line) || line[end] != ',' {
 			return nil
 		}
 		line = line[end+1:]
 	}
+}
+
+// Outbound bounded IDs are numeric. Read the number independently of the
+// following object separator so a missing comma doesn't hide correlation.
+func numericResponseIDToken(raw []byte) []byte {
+	for i, b := range raw {
+		if (b < '0' || b > '9') && b != '-' && b != '+' && b != '.' && b != 'e' && b != 'E' {
+			return raw[:i]
+		}
+	}
+	return raw
 }
 
 func isResponseIDKey(key []byte) bool {

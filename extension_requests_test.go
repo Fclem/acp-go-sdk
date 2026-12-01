@@ -442,7 +442,7 @@ func TestBoundedExtensionLateResponse(t *testing.T) {
 		response.Error == nil || response.Error.Code != -32601 {
 		t.Fatalf("same-ID inbound call did not get its own response: %s (%v)", frame, err)
 	}
-	sendRPC(t, peer, boundedResultFrame+"\u00a0", id)
+	sendRPC(t, peer, `{"id":%s "jsonrpc":"2.0","result":{}}`, id)
 	_, err = result.request.Wait(ctx)
 	requireRemoteOrigin(t, err, false)
 	sendRPC(t, peer, boundedResultFrame+" \t\r", id)
