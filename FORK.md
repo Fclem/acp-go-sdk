@@ -180,6 +180,20 @@ that error, the application can start a fresh process and connect its v1 client.
 The paired-pipe tests cover both prompt acknowledgement orders, replay,
 negotiation, callback cancellation, and notification drain after EOF.
 
+### 11. Bounded outbound extension requests
+
+`ClientSideConnection.BeginBoundedExtension` uses a context-aware writer
+gate, a write deadline, and an optional final owner check. Probe deadline
+support with `SupportsBoundedExtensionRequests` before advertising the
+capability. `RequestNotSentError` means the request never reached the
+writer; other write errors do not rule out delivery.
+
+The response handle validates envelopes for this request only. A timeout
+does not cancel the peer or discard correlation, so callers can observe a
+late response before closing the handle. Always close the handle when it
+is no longer needed. Ordinary extension calls retain their existing API
+and response parsing. No schema or generated bindings changed.
+
 ## Code generation is self-contained
 
 `cmd/generate` emits every fork-specific addition, so `make version` (or
