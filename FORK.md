@@ -210,8 +210,10 @@ write closes the connection's `Done` channel, as does an unrecoverable deadline
 state. The caller still owns and must close the streams.
 
 The handle validates responses for this request only, rejecting case aliases
-of reserved fields. A wait timeout does not cancel the peer or discard
-correlation, so callers can observe a late response.
+and duplicate fields. A malformed response that carries a pending bounded ID
+cannot complete an ordinary call through a conflicting ID. A wait timeout
+does not cancel the peer or discard correlation, so callers can observe a
+late response.
 Always close a non-nil handle when it is no longer needed, even if it came with
 a write error. Ordinary extension calls retain their API and response parsing.
 No schema or generated bindings changed.

@@ -589,7 +589,11 @@ func (c *Connection) receive() {
 		} else {
 			err = json.Unmarshal(line, &msg)
 		}
-		if msg.ID != nil && (msg.Method == "" || c.hasPendingBounded.Load()) && c.handleResponse(&msg, line, err) {
+		if c.hasPendingBounded.Load() && c.handleBoundedResponse(msg.Method, line) {
+			continue
+		}
+		if msg.ID != nil && msg.Method == "" && err == nil {
+			c.handleResponse(&msg)
 			continue
 		}
 		if err != nil {
@@ -765,28 +769,15 @@ func (c *Connection) processNotifications() {
 	}
 }
 
-func (c *Connection) handleResponse(msg *anyMessage, line []byte, decodeErr error) bool {
+func (c *Connection) handleResponse(msg *anyMessage) {
 	idStr, err := canonicalJSONRPCIDKey(*msg.ID)
 	if err != nil {
-		if msg.Method != "" || decodeErr != nil {
-			return false
-		}
 		c.logInboundError("failed to canonicalize response id", err, "id", *msg.ID)
 		idStr = string(*msg.ID)
 	}
 
 	c.mu.Lock()
 	pr := c.pending[idStr]
-	if pr == nil {
-		if bounded := c.pendingBounded[idStr]; bounded != nil {
-			c.mu.Unlock()
-			return c.handleBoundedResponse(bounded, msg.Method, line)
-		}
-	}
-	if msg.Method != "" || decodeErr != nil {
-		c.mu.Unlock()
-		return false
-	}
 	if pr != nil {
 		delete(c.pending, idStr)
 	}
@@ -803,7 +794,6 @@ func (c *Connection) handleResponse(msg *anyMessage, line []byte, decodeErr erro
 		c.notifyMu.Unlock()
 		pr.ch <- responseEnvelope{msg: *msg, notificationWatermark: watermark}
 	}
-	return true
 }
 
 // markRemoteErrorEnvelope records response provenance for an error envelope

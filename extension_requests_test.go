@@ -369,6 +369,33 @@ func TestBoundedExtensionResponseScope(t *testing.T) {
 	}
 }
 
+func TestBoundedExtensionConflictingIDDoesNotSettleOrdinaryRequest(t *testing.T) {
+	for _, field := range []string{"ID", "id"} {
+		t.Run(field, func(t *testing.T) {
+			ctx, client, peer, reader := testBoundedRPC(t)
+			legacy := make(chan error, 1)
+			go func() { legacy <- promptOnce(ctx, client) }()
+			legacyID := readRPC(t, reader, AgentMethodSessionPrompt)
+			start := beginBounded(client, ctx, nil, nil)
+			id := readRPC(t, reader, "_session/steering")
+			result := boundedResult(t, ctx, start)
+			if result.err != nil {
+				t.Fatal(result.err)
+			}
+			sendRPC(t, peer, `{"id":%s,"%s":%s,"jsonrpc":"2.0","result":{}}`, id, field, legacyID)
+			_, err := result.request.Wait(ctx)
+			requireRemoteOrigin(t, err, false)
+
+			sendRPC(t, peer, `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"message":"legacy"}}`, legacyID)
+			requireRemoteOrigin(t, <-legacy, true)
+			sendRPC(t, peer, boundedResultFrame, id)
+			if raw, err := result.request.Wait(ctx); err != nil || string(raw) != `{"outcome":"injected"}` {
+				t.Fatalf("valid bounded reply after conflicting ID = %s, %v", raw, err)
+			}
+		})
+	}
+}
+
 func TestBoundedExtensionResponseRequiresCompleteFrame(t *testing.T) {
 	ctx, client, peer, reader := testBoundedRPC(t)
 	start := beginBounded(client, ctx, nil, nil)

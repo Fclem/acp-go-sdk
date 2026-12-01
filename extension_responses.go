@@ -24,8 +24,24 @@ func (r *BoundedExtensionRequest) publishReply(reply boundedExtensionReply, term
 	}
 }
 
-func (c *Connection) handleBoundedResponse(r *BoundedExtensionRequest, method string, line []byte) bool {
-	fields, valid := strictResponseFields(line, "id", "jsonrpc", "method", "params", "result", "error")
+func (c *Connection) handleBoundedResponse(method string, line []byte) bool {
+	// Match any ID occurrence before the legacy decoder's last-wins value
+	// can settle a different request. Aliases and duplicates fail validation.
+	var r *BoundedExtensionRequest
+	fields, valid := strictResponseFields(line, func(raw json.RawMessage) {
+		if r != nil {
+			return
+		}
+		id, err := canonicalJSONRPCIDKey(raw)
+		if err == nil {
+			c.mu.Lock()
+			r = c.pendingBounded[id]
+			c.mu.Unlock()
+		}
+	}, "id", "jsonrpc", "method", "params", "result", "error")
+	if r == nil {
+		return false
+	}
 	// Requests and responses have separate ID namespaces. An inbound call may
 	// use the same ID; only an envelope carrying both shapes is ambiguous.
 	if method != "" && fields["result"] == nil && fields["error"] == nil {
@@ -66,7 +82,7 @@ func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (bounde
 	if result != nil {
 		return boundedExtensionReply{result: result}, true
 	}
-	errorFields, valid := strictResponseFields(failure, "code", "message", "data")
+	errorFields, valid := strictResponseFields(failure, nil, "code", "message", "data")
 	if !valid {
 		return blank, false
 	}
@@ -85,10 +101,9 @@ func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (bounde
 	}}, true
 }
 
-// The routing decode has already checked JSON syntax. Keep field presence and
-// duplicates here instead of accepting encoding/json's case-insensitive struct
-// keys and last-wins semantics for a reply used as non-admission evidence.
-func strictResponseFields(raw []byte, reserved ...string) (map[string]json.RawMessage, bool) {
+// Keep field presence and duplicates instead of accepting encoding/json's
+// case-insensitive keys and last-wins semantics for bounded replies.
+func strictResponseFields(raw []byte, visitID func(json.RawMessage), reserved ...string) (map[string]json.RawMessage, bool) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return nil, false
@@ -117,11 +132,15 @@ func strictResponseFields(raw []byte, reserved ...string) (map[string]json.RawMe
 				break
 			}
 		}
+		if name == "id" && visitID != nil {
+			visitID(value)
+		}
 		if fields[name] != nil {
 			valid = false
 		}
 		fields[name] = value
 	}
 	token, err := d.Token()
-	return fields, valid && err == nil && token == json.Delim('}')
+	return fields, valid && err == nil && token == json.Delim('}') &&
+		len(bytes.TrimSpace(raw[d.InputOffset():])) == 0
 }
