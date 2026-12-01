@@ -32,9 +32,54 @@ func TestBoundedExtensionWriterCapability(t *testing.T) {
 			r, w := io.Pipe()
 			defer r.Close()
 			defer w.Close()
-			client := NewClientSideConnection(nil, tc.w, r)
+			client := NewClientSideConnection(nil, tc.w, r, WithBoundedExtensionWrites(time.Time{}))
 			if got := client.SupportsBoundedExtensionRequests(context.Background()); got != tc.want {
 				t.Fatalf("bounded extension writer support = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestBoundedExtensionPreservesWriterBaseline(t *testing.T) {
+	baseline := time.Unix(1, 0)
+	for _, tc := range []struct {
+		name string
+		opts []ConnectionOption
+	}{
+		{name: "without opt-in"},
+		{name: "with opt-in", opts: []ConnectionOption{WithBoundedExtensionWrites(baseline)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
+			if err := conn.SetWriteDeadline(baseline); err != nil {
+				t.Fatal(err)
+			}
+			// A waiting peer would receive the frame if the expired baseline
+			// were cleared or extended to the later request deadline.
+			go func() {
+				var frame [256]byte
+				_, _ = peer.Read(frame[:])
+			}()
+			client := NewClientSideConnection(nil, conn, conn, tc.opts...)
+			enabled := len(tc.opts) != 0
+			if got := client.SupportsBoundedExtensionRequests(ctx); got != enabled {
+				t.Fatalf("bounded extension writer support = %v, want %v", got, enabled)
+			}
+			result := boundedResult(t, ctx, beginBounded(client, ctx, nil, nil))
+			if enabled {
+				if result.request == nil || !errors.Is(result.err, os.ErrDeadlineExceeded) {
+					t.Fatalf("bounded write did not respect the expired baseline: %v", result.err)
+				}
+			} else {
+				checkNotSent(t, result.err, ErrBoundedWriteUnsupported)
+			}
+			if _, err := client.CallExtension(ctx, "_legacy", nil); err == nil ||
+				!strings.Contains(err.Error(), os.ErrDeadlineExceeded.Error()) {
+				t.Fatalf("ordinary extension did not respect the original deadline: %v", err)
 			}
 		})
 	}
@@ -58,7 +103,7 @@ func testBoundedRPC(t *testing.T) (context.Context, *ClientSideConnection, net.C
 	if err := peer.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	return ctx, NewClientSideConnection(nil, conn, conn), peer, bufio.NewReader(peer)
+	return ctx, NewClientSideConnection(nil, conn, conn, WithBoundedExtensionWrites(time.Time{})), peer, bufio.NewReader(peer)
 }
 
 func beginBounded(client *ClientSideConnection, ctx context.Context, beforeWrite func(context.Context) (func(), error), params any) <-chan boundedTestResult {
@@ -125,6 +170,11 @@ func TestBoundedExtensionResponseScope(t *testing.T) {
 		{"null error message", `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"message":null}}`, 0},
 		{"duplicate error code", `{"id":%s,"jsonrpc":"2.0","error":{"code":1,"code":-32602,"message":"invalid"}}`, 0},
 		{"duplicate result", `{"id":%s,"jsonrpc":"2.0","result":{},"result":{}}`, 0},
+		{"aliased result with error", `{"id":%s,"jsonrpc":"2.0","Result":{},"error":{"code":-32602,"message":"invalid"}}`, 0},
+		{"aliased error with result", `{"id":%s,"jsonrpc":"2.0","result":{},"Error":{"code":-32602,"message":"invalid"}}`, 0},
+		{"aliased result with inbound method", `{"id":%s,"jsonrpc":"2.0","method":"_other","Result":{}}`, 0},
+		{"aliased id", `{"id":%[1]s,"ID":%[1]s,"jsonrpc":"2.0","result":{}}`, 0},
+		{"aliased error code", `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"Code":-32601,"message":"invalid"}}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, client, peer, reader := testBoundedRPC(t)
@@ -269,7 +319,7 @@ func TestBoundedExtensionPreservesCorrelationAfterWriteError(t *testing.T) {
 	if err := peer.SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
-	client := NewClientSideConnection(nil, uncertainWriter{Conn: conn}, conn)
+	client := NewClientSideConnection(nil, uncertainWriter{Conn: conn}, conn, WithBoundedExtensionWrites(time.Time{}))
 	start := beginBounded(client, ctx, nil, nil)
 	id := readRPC(t, bufio.NewReader(peer), "_session/steering")
 	result := boundedResult(t, ctx, start)
@@ -321,7 +371,7 @@ func TestBoundedExtensionWriterAdmission(t *testing.T) {
 				t.Fatal(err)
 			}
 			w := observedWriter{Conn: conn, writes: make(chan struct{}, 4)}
-			client := NewClientSideConnection(nil, w, conn)
+			client := NewClientSideConnection(nil, w, conn, WithBoundedExtensionWrites(time.Time{}))
 			legacy := make(chan error, 1)
 			go func() { legacy <- client.NotifyExtension(ctx, "_hold", nil) }()
 			select {
@@ -423,6 +473,51 @@ func TestBoundedExtensionRechecksAfterOwnerCheck(t *testing.T) {
 	}
 }
 
+func TestBoundedExtensionDrainsNotificationsAfterCanceledAdmission(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	reader, peer := net.Pipe()
+	defer reader.Close()
+	defer peer.Close()
+	deadline, _ := ctx.Deadline()
+	if err := peer.SetWriteDeadline(deadline); err != nil {
+		t.Fatal(err)
+	}
+	handled := make(chan struct{}, 2)
+	release := make(chan struct{})
+	conn := NewConnection(func(context.Context, string, json.RawMessage) (any, *RequestError) {
+		handled <- struct{}{}
+		select {
+		case <-release:
+		case <-ctx.Done():
+		}
+		return nil, nil
+	}, io.Discard, reader, WithMaxQueuedNotificationBytes(2))
+	const notification = `{"jsonrpc":"2.0","method":"_update","params":{}}`
+	sendRPC(t, peer, notification)
+	select {
+	case <-handled:
+	case <-ctx.Done():
+		t.Fatal("notification handler did not start")
+	}
+	// Invalidation publishes cancellation before the broken-writer flag.
+	// Exercise this order by keeping the flag unpublished until the receiver
+	// has had to observe cancellation at byte-budget admission.
+	conn.cancel(io.ErrShortWrite)
+	sendRPC(t, peer, notification)
+	close(release)
+	select {
+	case <-conn.NotificationsDone():
+	case <-ctx.Done():
+		t.Fatal("notification worker did not drain after canceled admission")
+	}
+	select {
+	case <-handled:
+		t.Fatal("notification was admitted after cancellation")
+	default:
+	}
+}
+
 func TestBoundedExtensionPartialWrite(t *testing.T) {
 	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
@@ -435,7 +530,7 @@ func TestBoundedExtensionPartialWrite(t *testing.T) {
 	stdout, out := io.Pipe()
 	defer stdout.Close()
 	defer out.Close()
-	client := NewClientSideConnection(nil, stdin, stdout)
+	client := NewClientSideConnection(nil, stdin, stdout, WithBoundedExtensionWrites(time.Time{}))
 	if !client.SupportsBoundedExtensionRequests(ctx) {
 		if runtime.GOOS == "linux" {
 			t.Fatal("Linux stdio pipe did not support write deadlines")

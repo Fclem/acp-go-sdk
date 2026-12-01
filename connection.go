@@ -33,6 +33,7 @@ type connectionOptions struct {
 	maxQueuedNotificationBytes    int64
 	allowedExtensionNotifications map[string]struct{}
 	strictResponses               bool
+	boundedWriteBaseline          *time.Time
 }
 
 // ConnectionOption configures a Connection.
@@ -212,7 +213,8 @@ type Connection struct {
 	r       io.Reader
 	handler MethodHandler
 
-	strictResponses bool
+	strictResponses      bool
+	boundedWriteBaseline *time.Time
 
 	mu                   sync.Mutex
 	writeGate            chan struct{}
@@ -273,6 +275,7 @@ func newConnection(handler MethodHandler, peerInput io.Writer, peerOutput io.Rea
 		r:                      peerOutput,
 		handler:                handler,
 		strictResponses:        options.strictResponses,
+		boundedWriteBaseline:   options.boundedWriteBaseline,
 		writeGate:              make(chan struct{}, 1),
 		pending:                make(map[string]*pendingResponse),
 		inflight:               make(map[string]context.CancelCauseFunc),
@@ -636,6 +639,7 @@ func (c *Connection) receive() {
 			c.notifyMu.Lock()
 			if !c.admitNotificationBytesLocked(size) {
 				c.notifyMu.Unlock()
+				c.shutdownReceive(context.Cause(c.ctx))
 				return
 			}
 			c.lastEnqueuedNotificationSeq++

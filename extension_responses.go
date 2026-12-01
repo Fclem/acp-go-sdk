@@ -3,6 +3,7 @@ package acp
 import (
 	"bytes"
 	"encoding/json"
+	"strings"
 	"time"
 	"unicode/utf8"
 )
@@ -24,7 +25,7 @@ func (r *BoundedExtensionRequest) publishReply(reply boundedExtensionReply, term
 }
 
 func (c *Connection) handleBoundedResponse(r *BoundedExtensionRequest, method string, line []byte) bool {
-	fields, valid := strictResponseFields(line)
+	fields, valid := strictResponseFields(line, "id", "jsonrpc", "method", "params", "result", "error")
 	// Requests and responses have separate ID namespaces. An inbound call may
 	// use the same ID; only an envelope carrying both shapes is ambiguous.
 	if method != "" && fields["result"] == nil && fields["error"] == nil {
@@ -65,7 +66,7 @@ func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (bounde
 	if result != nil {
 		return boundedExtensionReply{result: result}, true
 	}
-	errorFields, valid := strictResponseFields(failure)
+	errorFields, valid := strictResponseFields(failure, "code", "message", "data")
 	if !valid {
 		return blank, false
 	}
@@ -87,7 +88,7 @@ func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (bounde
 // The routing decode has already checked JSON syntax. Keep field presence and
 // duplicates here instead of accepting encoding/json's case-insensitive struct
 // keys and last-wins semantics for a reply used as non-admission evidence.
-func strictResponseFields(raw []byte) (map[string]json.RawMessage, bool) {
+func strictResponseFields(raw []byte, reserved ...string) (map[string]json.RawMessage, bool) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return nil, false
@@ -103,6 +104,18 @@ func strictResponseFields(raw []byte) (map[string]json.RawMessage, bool) {
 		var value json.RawMessage
 		if !ok || d.Decode(&value) != nil {
 			return fields, false
+		}
+		for _, field := range reserved {
+			if name == field {
+				break
+			}
+			if strings.EqualFold(name, field) {
+				// Reject aliases, but retain their presence to recognize an
+				// ambiguous reply instead of dispatching it as a peer call.
+				valid = false
+				name = field
+				break
+			}
 		}
 		if fields[name] != nil {
 			valid = false

@@ -183,9 +183,16 @@ negotiation, callback cancellation, and notification drain after EOF.
 ### 11. Bounded outbound extension requests
 
 `ClientSideConnection.BeginBoundedExtension` requires a context with a
-deadline. It uses a context-aware writer gate, a synchronous write deadline,
-and an optional final owner check. Probe deadline support with
-`SupportsBoundedExtensionRequests` before advertising the capability.
+deadline and opt-in through `WithBoundedExtensionWrites(baseline)`. Pass the
+writer's existing write deadline, or `time.Time{}` for a writer with none.
+After opting in, only the connection may set that deadline. It uses the
+earlier of the baseline and request deadlines and restores the baseline
+before other writes can proceed. Without opt-in, the SDK leaves the writer's
+deadline untouched. Probe with `SupportsBoundedExtensionRequests` before
+advertising the capability.
+
+The request uses a context-aware writer gate and an optional final owner
+check before the synchronous write.
 
 `RequestNotSentError` means the request never reached the writer. Once the
 writer is called, a write error returns a non-nil handle and does not prove
@@ -193,8 +200,9 @@ non-delivery; do not replay on that error. A partial write closes the
 connection's `Done` channel because framing is broken. The caller still owns
 and must close the streams.
 
-The handle validates responses for this request only. A wait timeout does not
-cancel the peer or discard correlation, so callers can observe a late response.
+The handle validates responses for this request only, rejecting case aliases
+of reserved fields. A wait timeout does not cancel the peer or discard
+correlation, so callers can observe a late response.
 Always close a non-nil handle when it is no longer needed, even if it came with
 a write error. Ordinary extension calls retain their API and response parsing.
 No schema or generated bindings changed.

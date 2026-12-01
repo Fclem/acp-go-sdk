@@ -30,23 +30,37 @@ type RequestNotSentError struct{ cause error }
 func (e *RequestNotSentError) Error() string { return "request not sent: " + e.cause.Error() }
 func (e *RequestNotSentError) Unwrap() error { return e.cause }
 
-// ErrBoundedWriteUnsupported indicates that the writer does not support a
-// write deadline.
+// ErrBoundedWriteUnsupported indicates that bounded writes were not enabled
+// or the writer does not support a write deadline.
 var ErrBoundedWriteUnsupported = errors.New("writer does not support bounded writes")
 
 type writeDeadlineSetter interface {
 	SetWriteDeadline(time.Time) error
 }
 
-// SupportsBoundedExtensionRequests reports whether the writer accepts a write
-// deadline. Call during initialization, before advertising bounded delivery.
+// WithBoundedExtensionWrites gives the connection control of its writer's
+// deadline for bounded extension requests. baseline must be the writer's
+// existing deadline, or zero if none. The connection uses the earlier of the
+// baseline and request deadlines, and restores the baseline before other
+// writes can proceed. The caller must not change the writer deadline after
+// opting in. Without this option, the connection leaves the deadline alone.
+func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
+	return func(o *connectionOptions) {
+		o.boundedWriteBaseline = &baseline
+	}
+}
+
+// SupportsBoundedExtensionRequests reports whether WithBoundedExtensionWrites
+// is enabled and the writer accepts a write deadline. Call during initialization,
+// before advertising bounded delivery.
 func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Context) bool {
 	w, ok := c.conn.w.(writeDeadlineSetter)
-	if !ok || c.conn.acquireWriter(ctx) != nil {
+	baseline := c.conn.boundedWriteBaseline
+	if !ok || baseline == nil || c.conn.acquireWriter(ctx) != nil {
 		return false
 	}
 	defer func() { <-c.conn.writeGate }()
-	return w.SetWriteDeadline(time.Time{}) == nil
+	return w.SetWriteDeadline(*baseline) == nil
 }
 
 func (c *Connection) acquireWriter(ctx context.Context) error {
@@ -69,8 +83,9 @@ func (c *Connection) acquireWriter(ctx context.Context) error {
 }
 
 // BeginBoundedExtension writes an underscore-prefixed request and returns its
-// strictly validated response handle. ctx must have a deadline. beforeWrite
-// runs after writer admission and may acquire an owner guard and return its
+// strictly validated response handle. ctx must have a deadline and the
+// connection must opt into WithBoundedExtensionWrites. beforeWrite runs after
+// writer admission and may acquire an owner guard and return its
 // release function. It must honor ctx and must not call back into the
 // connection. The guard is released before this method returns.
 // A write error returns a handle when bytes may have reached the peer;
@@ -110,7 +125,8 @@ func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r 
 		return false, &RequestNotSentError{errors.New("bounded extension requires a context deadline")}
 	}
 	w, ok := c.w.(writeDeadlineSetter)
-	if !ok {
+	baseline := c.boundedWriteBaseline
+	if !ok || baseline == nil {
 		return false, &RequestNotSentError{ErrBoundedWriteUnsupported}
 	}
 	if err := c.acquireWriter(ctx); err != nil {
@@ -118,14 +134,18 @@ func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r 
 	}
 	defer func() { <-c.writeGate }()
 
-	if err := w.SetWriteDeadline(deadline); err != nil {
+	writeDeadline := deadline
+	if !baseline.IsZero() && baseline.Before(deadline) {
+		writeDeadline = *baseline
+	}
+	if err := w.SetWriteDeadline(writeDeadline); err != nil {
 		return false, &RequestNotSentError{fmt.Errorf("%w: %w", ErrBoundedWriteUnsupported, err)}
 	}
 	defer func() {
-		if clearErr := w.SetWriteDeadline(time.Time{}); clearErr != nil {
-			c.invalidateWriter(clearErr)
+		if restoreErr := w.SetWriteDeadline(*baseline); restoreErr != nil {
+			c.invalidateWriter(restoreErr)
 			if err == nil {
-				err = clearErr
+				err = restoreErr
 			}
 		}
 	}()
