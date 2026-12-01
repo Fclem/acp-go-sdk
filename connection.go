@@ -30,6 +30,7 @@ var errNotificationQueueOverflow = ErrNotificationQueueOverflow
 
 type connectionOptions struct {
 	maxQueuedNotifications        int
+	maxQueuedNotificationBytes    int64
 	allowedExtensionNotifications map[string]struct{}
 	strictResponses               bool
 }
@@ -53,6 +54,21 @@ func WithMaxQueuedNotifications(n int) ConnectionOption {
 // Inbound error logs omit peer data.
 func WithStrictResponses() ConnectionOption {
 	return func(o *connectionOptions) { o.strictResponses = true }
+}
+
+// WithMaxQueuedNotificationBytes bounds the encoded params bytes of inbound
+// notifications that are queued but not yet handled. When the budget is
+// reached, the receive loop stops reading from the peer until earlier
+// notifications finish. One notification larger than the budget is admitted
+// when nothing else is charged.
+//
+// Values less than or equal to zero keep the unbounded-by-bytes behavior.
+// This bound is independent of WithMaxQueuedNotifications and does not change
+// the count-overflow fail-fast path.
+func WithMaxQueuedNotificationBytes(n int64) ConnectionOption {
+	return func(o *connectionOptions) {
+		o.maxQueuedNotificationBytes = n
+	}
 }
 
 // WithAllowedExtensionNotifications opts a client-side connection into receiving
@@ -88,6 +104,9 @@ func newConnectionOptions(opts ...ConnectionOption) connectionOptions {
 	}
 	if options.maxQueuedNotifications <= 0 {
 		options.maxQueuedNotifications = defaultMaxQueuedNotifications
+	}
+	if options.maxQueuedNotificationBytes < 0 {
+		options.maxQueuedNotificationBytes = 0
 	}
 	return options
 }
@@ -136,8 +155,9 @@ func (m *anyMessage) unmarshalStrict(data []byte) error {
 }
 
 type queuedNotification struct {
-	seq uint64
-	msg *anyMessage
+	seq   uint64
+	bytes int64
+	msg   *anyMessage
 }
 
 type responseEnvelope struct {
@@ -166,6 +186,24 @@ func withInboundRequestContext(ctx context.Context, isRequest bool) context.Cont
 func IsInboundRequest(ctx context.Context) bool {
 	isRequest, _ := ctx.Value(inboundRequestContextKey{}).(bool)
 	return isRequest
+}
+
+type inboundMessageBytesContextKey struct{}
+
+func withInboundMessageBytes(ctx context.Context, size int) context.Context {
+	return context.WithValue(ctx, inboundMessageBytesContextKey{}, size)
+}
+
+// InboundMessageBytes reports the encoded params size, in bytes, of the inbound
+// message whose handler received ctx. It returns zero for contexts the
+// transport did not create.
+//
+// Handlers that hold a message after the handler returns can use this value to
+// bound their own queues with the same measure as
+// WithMaxQueuedNotificationBytes.
+func InboundMessageBytes(ctx context.Context) int {
+	size, _ := ctx.Value(inboundMessageBytesContextKey{}).(int)
+	return size
 }
 
 // Connection is a simple JSON-RPC 2.0 connection over line-delimited JSON.
@@ -211,6 +249,13 @@ type Connection struct {
 	maxQueuedNotifications int
 	notificationQueue      chan queuedNotification
 	notificationsDone      chan struct{}
+
+	// maxQueuedNotificationBytes bounds queuedNotificationBytes, the sum of the
+	// encoded params sizes of notifications accepted by receive but not yet
+	// handled. Zero disables the byte bound. receive pauses at the bound so the
+	// peer's pipe applies backpressure instead of the heap absorbing it.
+	maxQueuedNotificationBytes int64
+	queuedNotificationBytes    int64
 }
 
 func NewConnection(handler MethodHandler, peerInput io.Writer, peerOutput io.Reader, opts ...ConnectionOption) *Connection {
@@ -235,6 +280,8 @@ func newConnection(handler MethodHandler, peerInput io.Writer, peerOutput io.Rea
 		maxQueuedNotifications: options.maxQueuedNotifications,
 		notificationQueue:      make(chan queuedNotification, options.maxQueuedNotifications),
 		notificationsDone:      make(chan struct{}),
+
+		maxQueuedNotificationBytes: options.maxQueuedNotificationBytes,
 	}
 	c.notifyCond = sync.NewCond(&c.notifyMu)
 	go func() {
@@ -576,11 +623,17 @@ func (c *Connection) receive() {
 			// Queue the notification for sequential processing. The sequence number marks
 			// the response-scoped barrier boundary for requests that observe later responses.
 			m := msg
+			size := int64(len(m.Params))
 			c.notifyMu.Lock()
+			if !c.admitNotificationBytesLocked(size) {
+				c.notifyMu.Unlock()
+				return
+			}
 			c.lastEnqueuedNotificationSeq++
 			seq := c.lastEnqueuedNotificationSeq
 			select {
-			case c.notificationQueue <- queuedNotification{seq: seq, msg: &m}:
+			case c.notificationQueue <- queuedNotification{seq: seq, bytes: size, msg: &m}:
+				c.queuedNotificationBytes += size
 				c.notifyMu.Unlock()
 			default:
 				if c.lastEnqueuedNotificationSeq != seq {
@@ -625,6 +678,24 @@ func readJSONRPCLine(r *bufio.Reader, maxBytes int) ([]byte, error) {
 	}
 }
 
+// admitNotificationBytesLocked waits until size bytes can be charged without
+// exceeding maxQueuedNotificationBytes. It reports false when the connection is
+// shutting down, in which case the caller must not enqueue. The caller must hold
+// notifyMu.
+//
+// The wait admits one oversized notification when nothing else is charged, so a
+// single valid large message still makes progress.
+func (c *Connection) admitNotificationBytesLocked(size int64) bool {
+	if c.maxQueuedNotificationBytes <= 0 {
+		return true
+	}
+	for c.ctx.Err() == nil && c.queuedNotificationBytes > 0 &&
+		c.queuedNotificationBytes+size > c.maxQueuedNotificationBytes {
+		c.notifyCond.Wait()
+	}
+	return c.ctx.Err() == nil
+}
+
 func (c *Connection) shutdownReceive(cause error) {
 	if cause == nil {
 		cause = errors.New("connection closed")
@@ -661,6 +732,11 @@ func (c *Connection) processNotifications() {
 		c.handleInbound(c.inboundCtx, queued.msg)
 
 		c.notifyMu.Lock()
+		c.queuedNotificationBytes -= queued.bytes
+		if c.queuedNotificationBytes < 0 {
+			c.notifyMu.Unlock()
+			panic("released more notification bytes than charged")
+		}
 		expectedSeq := c.completedNotificationSeq + 1
 		if queued.seq != expectedSeq {
 			c.notifyMu.Unlock()
@@ -756,6 +832,7 @@ func (c *Connection) handleInbound(ctx context.Context, req *anyMessage) {
 	}
 
 	handlerCtx := withInboundRequestContext(ctx, req.ID != nil)
+	handlerCtx = withInboundMessageBytes(handlerCtx, len(req.Params))
 	result, err := c.handler(handlerCtx, req.Method, req.Params)
 	if req.ID == nil {
 		// Notification: no response is sent; log handler errors to surface decode failures.

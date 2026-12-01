@@ -75,7 +75,32 @@ In `connection.go`:
 
 Tests: `TestConnectionFailsFastOnNotificationQueueOverflow*` in `acp_test.go`.
 
-### 4. Large JSON-RPC lines and peer-disconnect signal
+### 4. Byte-bounded inbound notification buffering
+
+Size-only limits do not bound memory: one `session/update` may carry tens of
+MiB of `rawOutput`. `connection.go` adds a second, independent bound:
+
+- `WithMaxQueuedNotificationBytes(n int64)`: cap the sum of the encoded
+  `params` sizes accepted by `receive` but not yet handled. Zero (the default)
+  keeps the previous unbounded-by-bytes behavior.
+- At the bound, `receive` waits on the existing `notifyCond` instead of
+  reading the next line, so the operating-system pipe applies backpressure to
+  the peer. `processNotifications` releases the charge after its handler
+  returns. The count-overflow fail-fast path and delivery order are unchanged.
+- One notification larger than the budget is admitted when nothing else is
+  charged, so a valid large frame still makes progress.
+- `InboundMessageBytes(ctx)` reports the encoded params size to the handler,
+  next to `IsInboundRequest(ctx)`. Adapters use it to bound their own
+  hand-off queues with the same measure.
+
+A paused receiver resumes when its handler drains the queue, so an adapter
+whose handler returns promptly on shutdown also releases the reader. Tests:
+`TestConnectionPausesReceiveAtNotificationByteBudget`,
+`TestConnectionByteBudgetAdmitsOversizedAlone`,
+`TestConnectionByteBudgetWaiterReleasedOnClose`, and
+`TestInboundMessageBytesReportsParamsSize` in `connection_queue_test.go`.
+
+### 5. Large JSON-RPC lines and peer-disconnect signal
 
 In `connection.go` / `errors.go`:
 
@@ -86,7 +111,7 @@ In `connection.go` / `errors.go`:
 - `ErrPeerDisconnected` is exported and request errors wrap it, so callers can
   use `errors.Is(err, ErrPeerDisconnected)`.
 
-### 5. Remote response provenance for request errors
+### 6. Remote response provenance for request errors
 
 In `errors.go` / `connection.go`:
 
@@ -105,7 +130,7 @@ rather than from the local transport. Tests: `TestRemoteRequestErrorOrigin`,
 `TestRequestErrorOriginIgnoresUncorrelatedEnvelopes`, and
 `TestRequestErrorOriginNotOnWire` in `errors_origin_test.go`.
 
-### 6. Schema 1.28 bindings and generator compatibility
+### 7. Schema 1.28 bindings and generator compatibility
 
 - The stable and unstable Go bindings are regenerated from ACP schema 1.28.0
   (see `schema/version`, `sdk/version`).
@@ -119,7 +144,7 @@ The schema update removes upstream NES/document and `env_var` experiments.
 MCP-over-ACP uses the new request-scoped wire format. These changes are separate
 from the fork compatibility shims listed here. README.md describes their migration.
 
-### 7. Client extension notifications
+### 8. Client extension notifications
 
 Clients can implement `ExtensionNotificationHandler` to receive agent notifications
 whose method names start with `_`. Other vendor notification names do not reach
@@ -127,7 +152,7 @@ that handler. Known protocol methods retain their normal dispatch.
 
 Files: `extensions.go`. Tests: `TestExtensionNotifications_*` in `acp_test.go`.
 
-### 8. Notification ordering and cancellation backports
+### 9. Notification ordering and cancellation backports
 
 The connection retains sequential notification processing and response-scoped
 notification barriers. Requests wait for notifications that precede their response.
@@ -139,7 +164,7 @@ and distinct timeout, cancellation, and peer-disconnect errors.
 Tests: `connection_notification_barrier_test.go`, `connection_cancel_test.go`,
 `connection_queue_test.go`, and `errors_test.go`.
 
-### 9. ACP v2 Preview client
+### 10. ACP v2 Preview client
 
 The `github.com/coder/acp-go-sdk/experimental/v2` package implements the
 Preview client over the shared stdio transport. It uses handwritten types
