@@ -768,7 +768,7 @@ func TestBoundedExtensionPartialWrite(t *testing.T) {
 	if err := client.conn.SendRequestNoResult(ctx, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
 		t.Fatalf("no-result request after partial write: %v, want peer disconnect", err)
 	}
-	if err := client.NotifyExtension(ctx, "_next", nil); err == nil {
-		t.Fatal("ordinary traffic may not append to a partial frame")
+	if err := client.NotifyExtension(ctx, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
+		t.Fatalf("ordinary notification after partial write: %v, want peer disconnect", err)
 	}
 }

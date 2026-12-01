@@ -207,7 +207,8 @@ handle means `Write` was attempted. Do not replay based on its error, even
 if the writer itself wraps `RequestNotSentError` from another operation.
 On opted-in connections, a partial frame from either an ordinary or a bounded
 write closes the connection's `Done` channel, as does an unrecoverable deadline
-state. The caller still owns and must close the streams.
+state. Subsequent ordinary requests and notifications report
+`ErrPeerDisconnected`. The caller still owns and must close the streams.
 
 The handle validates responses for this request only, rejecting case aliases
 and duplicate fields and requiring JSON whitespace after the closing brace.

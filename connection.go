@@ -1173,7 +1173,7 @@ func (c *Connection) SendNotification(ctx context.Context, method string, params
 	}
 
 	if err := c.sendMessage(msg); err != nil {
-		return NewInternalError(map[string]any{"error": err.Error()})
+		return requestSendError(err)
 	}
 	return nil
 }
