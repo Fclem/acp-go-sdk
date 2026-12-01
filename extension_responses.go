@@ -25,23 +25,11 @@ func (r *BoundedExtensionRequest) publishReply(reply boundedExtensionReply, term
 }
 
 func (c *Connection) handleBoundedResponse(method string, line []byte) bool {
-	// Match any ID occurrence before the legacy decoder's last-wins value
-	// can settle a different request. Aliases and duplicates fail validation.
-	var r *BoundedExtensionRequest
-	fields, valid := strictResponseFields(line, func(raw json.RawMessage) {
-		if r != nil {
-			return
-		}
-		id, err := canonicalJSONRPCIDKey(raw)
-		if err == nil {
-			c.mu.Lock()
-			r = c.pendingBounded[id]
-			c.mu.Unlock()
-		}
-	}, "id", "jsonrpc", "method", "params", "result", "error")
+	r := c.findBoundedResponse(line)
 	if r == nil {
 		return false
 	}
+	fields, valid := strictResponseFields(line, "id", "jsonrpc", "method", "params", "result", "error")
 	// Requests and responses have separate ID namespaces. An inbound call may
 	// use the same ID; only an envelope carrying both shapes is ambiguous.
 	if method != "" && fields["result"] == nil && fields["error"] == nil {
@@ -65,6 +53,110 @@ func (c *Connection) handleBoundedResponse(method string, line []byte) bool {
 	return true
 }
 
+// Inspect ID occurrences before legacy last-wins dispatch, without decoding
+// unrelated payloads. This only finds candidates; strictResponseFields
+// validates matched frames before they can settle a request.
+func (c *Connection) findBoundedResponse(line []byte) *BoundedExtensionRequest {
+	line = bytes.TrimLeft(line, " \t\r\n")
+	if len(line) == 0 || line[0] != '{' {
+		return nil
+	}
+	line = line[1:]
+	for {
+		line = bytes.TrimLeft(line, " \t\r\n")
+		if len(line) == 0 || line[0] != '"' {
+			return nil
+		}
+		end := jsonStringEnd(line)
+		if end == 0 {
+			return nil
+		}
+		key := line[:end]
+		line = bytes.TrimLeft(line[end:], " \t\r\n")
+		if len(line) == 0 || line[0] != ':' {
+			return nil
+		}
+		line = bytes.TrimLeft(line[1:], " \t\r\n")
+		end = jsonFieldEnd(line)
+		if end == 0 {
+			return nil
+		}
+		if isResponseIDKey(key) {
+			if id, err := canonicalJSONRPCIDKey(line[:end]); err == nil {
+				c.mu.Lock()
+				r := c.pendingBounded[id]
+				c.mu.Unlock()
+				if r != nil {
+					return r
+				}
+			}
+		}
+		if end == len(line) || line[end] != ',' {
+			return nil
+		}
+		line = line[end+1:]
+	}
+}
+
+func isResponseIDKey(key []byte) bool {
+	if len(key) == 4 && (key[1] == 'i' || key[1] == 'I') && (key[2] == 'd' || key[2] == 'D') {
+		return true
+	}
+	// Each byte of "id" can be encoded as a six-byte Unicode escape.
+	if len(key) <= 14 && bytes.IndexByte(key, '\\') >= 0 {
+		var decoded string
+		return json.Unmarshal(key, &decoded) == nil && strings.EqualFold(decoded, "id")
+	}
+	return false
+}
+
+// jsonStringEnd returns the index after a closing quote, or zero if absent.
+// The caller has already checked the opening quote.
+func jsonStringEnd(raw []byte) int {
+	for i := 1; i < len(raw); i++ {
+		switch raw[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return 0
+}
+
+// jsonFieldEnd scans to the next top-level comma or object close. It skips
+// nested fields and strings without allocating or validating the value.
+func jsonFieldEnd(raw []byte) int {
+	depth := 0
+	for i := 0; i < len(raw); i++ {
+		switch raw[i] {
+		case '"':
+			n := jsonStringEnd(raw[i:])
+			if n == 0 {
+				return 0
+			}
+			i += n - 1
+		case '{', '[':
+			depth++
+		case '}':
+			if depth == 0 {
+				return i
+			}
+			depth--
+		case ']':
+			if depth == 0 {
+				return 0
+			}
+			depth--
+		case ',':
+			if depth == 0 {
+				return i
+			}
+		}
+	}
+	return len(raw)
+}
+
 func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (boundedExtensionReply, bool) {
 	var blank boundedExtensionReply
 	idKey, err := canonicalJSONRPCIDKey(fields["id"])
@@ -82,7 +174,7 @@ func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (bounde
 	if result != nil {
 		return boundedExtensionReply{result: result}, true
 	}
-	errorFields, valid := strictResponseFields(failure, nil, "code", "message", "data")
+	errorFields, valid := strictResponseFields(failure, "code", "message", "data")
 	if !valid {
 		return blank, false
 	}
@@ -103,7 +195,7 @@ func decodeBoundedResponse(fields map[string]json.RawMessage, id string) (bounde
 
 // Keep field presence and duplicates instead of accepting encoding/json's
 // case-insensitive keys and last-wins semantics for bounded replies.
-func strictResponseFields(raw []byte, visitID func(json.RawMessage), reserved ...string) (map[string]json.RawMessage, bool) {
+func strictResponseFields(raw []byte, reserved ...string) (map[string]json.RawMessage, bool) {
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if token, err := d.Token(); err != nil || token != json.Delim('{') {
 		return nil, false
@@ -131,9 +223,6 @@ func strictResponseFields(raw []byte, visitID func(json.RawMessage), reserved ..
 				name = field
 				break
 			}
-		}
-		if name == "id" && visitID != nil {
-			visitID(value)
 		}
 		if fields[name] != nil {
 			valid = false

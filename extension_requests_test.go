@@ -371,7 +371,7 @@ func TestBoundedExtensionResponseScope(t *testing.T) {
 }
 
 func TestBoundedExtensionConflictingIDDoesNotSettleOrdinaryRequest(t *testing.T) {
-	for _, field := range []string{"ID", "id"} {
+	for _, field := range []string{"ID", "id", `\u0069\u0064`} {
 		t.Run(field, func(t *testing.T) {
 			ctx, client, peer, reader := testBoundedRPC(t)
 			legacy := make(chan error, 1)
@@ -383,7 +383,7 @@ func TestBoundedExtensionConflictingIDDoesNotSettleOrdinaryRequest(t *testing.T)
 			if result.err != nil {
 				t.Fatal(result.err)
 			}
-			sendRPC(t, peer, `{"id":%s,"%s":%s,"jsonrpc":"2.0","result":{}}`, id, field, legacyID)
+			sendRPC(t, peer, `{"result":{"nested":[{"ID":0,"text":"\"}]"}]},"%s":%s,"id":%s,"jsonrpc":"2.0"}`, field, id, legacyID)
 			_, err := result.request.Wait(ctx)
 			requireRemoteOrigin(t, err, false)
 
@@ -762,10 +762,10 @@ func TestBoundedExtensionPartialWrite(t *testing.T) {
 	default:
 		t.Fatal("partial frame did not invalidate the connection")
 	}
-	if _, err := client.CallExtension(ctx, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
+	if _, err := client.CallExtension(ctx, "_next", unexpectedBoundedParams{}); !errors.Is(err, ErrPeerDisconnected) {
 		t.Fatalf("ordinary extension after partial write: %v, want peer disconnect", err)
 	}
-	if err := client.conn.SendRequestNoResult(ctx, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
+	if err := client.conn.SendRequestNoResult(ctx, "_next", unexpectedBoundedParams{}); !errors.Is(err, ErrPeerDisconnected) {
 		t.Fatalf("no-result request after partial write: %v, want peer disconnect", err)
 	}
 	if err := client.NotifyExtension(deadline, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {

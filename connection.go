@@ -918,6 +918,9 @@ func requestSendError(err error) *RequestError {
 // For methods that do not return a result, use SendRequestNoResult instead.
 func SendRequest[T any](c *Connection, ctx context.Context, method string, params any) (T, error) {
 	var result T
+	if c.writeBroken.Load() {
+		return result, requestSendError(ErrPeerDisconnected)
+	}
 
 	msg, idKey, err := c.prepareRequest(method, params)
 	if err != nil {
@@ -1131,6 +1134,9 @@ func (c *Connection) cleanupPending(idKey string) {
 
 // SendRequestNoResult sends a JSON-RPC request that returns no result payload.
 func (c *Connection) SendRequestNoResult(ctx context.Context, method string, params any) error {
+	if c.writeBroken.Load() {
+		return requestSendError(ErrPeerDisconnected)
+	}
 	msg, idKey, err := c.prepareRequest(method, params)
 	if err != nil {
 		return err
