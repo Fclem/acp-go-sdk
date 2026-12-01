@@ -768,7 +768,40 @@ func TestBoundedExtensionPartialWrite(t *testing.T) {
 	if err := client.conn.SendRequestNoResult(ctx, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
 		t.Fatalf("no-result request after partial write: %v, want peer disconnect", err)
 	}
-	if err := client.NotifyExtension(ctx, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
+	if err := client.NotifyExtension(deadline, "_next", nil); !errors.Is(err, ErrPeerDisconnected) {
 		t.Fatalf("ordinary notification after partial write: %v, want peer disconnect", err)
+	}
+}
+
+type unexpectedBoundedParams struct{}
+
+func (unexpectedBoundedParams) MarshalJSON() ([]byte, error) {
+	panic("parameters must not be encoded for a rejected request")
+}
+
+func TestBoundedExtensionPreflightBeforeEncoding(t *testing.T) {
+	ctx, client, _, _ := testBoundedRPC(t)
+	expired, cancel := context.WithDeadline(ctx, time.Unix(1, 0))
+	defer cancel()
+	r, err := client.BeginBoundedExtension(expired, "_steer", unexpectedBoundedParams{}, nil)
+	checkNotSent(t, err, context.DeadlineExceeded)
+	if r != nil {
+		t.Fatal("expired request returned a handle")
+	}
+
+	r, err = client.BeginBoundedExtension(context.Background(), "_steer", unexpectedBoundedParams{}, nil)
+	var unsent *RequestNotSentError
+	if r != nil || !errors.As(err, &unsent) {
+		t.Fatalf("request without deadline = %v, %v; want no handle and an unsent error", r, err)
+	}
+
+	reader, writer := io.Pipe()
+	defer reader.Close()
+	defer writer.Close()
+	unsupported := NewClientSideConnection(nil, io.Discard, reader, WithBoundedExtensionWrites(time.Time{}))
+	r, err = unsupported.BeginBoundedExtension(ctx, "_steer", unexpectedBoundedParams{}, nil)
+	checkNotSent(t, err, ErrBoundedWriteUnsupported)
+	if r != nil {
+		t.Fatal("unsupported writer returned a handle")
 	}
 }

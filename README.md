@@ -101,9 +101,11 @@ _, err := client.Initialize(ctx, v2.InitializeRequest{
 ```
 
 Your application owns the agent process and its streams. `client.Done()`
-signals that the transport stopped reading. `client.NotificationsDone()`
-closes after queued notification handlers return. Call the authentication
-and session methods after `Initialize` succeeds.
+signals disconnect or writer invalidation, not reader termination.
+`client.NotificationsDone()` closes after reading stops and queued notification
+handlers return. After writer invalidation, close or unblock the reader before
+waiting for notification drain. Call the authentication and session methods
+after `Initialize` succeeds.
 
 Use `errors.As(err, &legacy)` with `var legacy *v2.LegacyPeerError` to detect
 a recognized v1 peer. For v1 fallback, close the Preview streams and use

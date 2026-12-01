@@ -209,6 +209,8 @@ On opted-in connections, a partial frame from either an ordinary or a bounded
 write closes the connection's `Done` channel, as does an unrecoverable deadline
 state. Subsequent ordinary requests and notifications report
 `ErrPeerDisconnected`. The caller still owns and must close the streams.
+After writer invalidation, close or unblock the borrowed reader before waiting
+for `NotificationsDone`; `Done` does not mean that reads have stopped.
 
 The handle validates responses for this request only, rejecting case aliases
 and duplicate fields and requiring JSON whitespace after the closing brace.

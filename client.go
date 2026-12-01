@@ -31,7 +31,7 @@ func NewClientSideConnection(client Client, peerInput io.Writer, peerOutput io.R
 	return csc
 }
 
-// Done exposes a channel that closes when the peer disconnects.
+// Done signals disconnect or writer invalidation, not reader termination.
 func (c *ClientSideConnection) Done() <-chan struct{} { return c.conn.Done() }
 
 // SetLogger directs connection diagnostics to the provided logger.

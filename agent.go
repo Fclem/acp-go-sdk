@@ -26,7 +26,7 @@ func NewAgentSideConnection(agent Agent, peerInput io.Writer, peerOutput io.Read
 	return asc
 }
 
-// Done exposes a channel that closes when the peer disconnects.
+// Done signals disconnect or writer invalidation, not reader termination.
 func (c *AgentSideConnection) Done() <-chan struct{} { return c.conn.Done() }
 
 // SetLogger directs connection diagnostics to the provided logger.

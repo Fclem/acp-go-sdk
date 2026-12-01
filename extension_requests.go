@@ -120,6 +120,8 @@ func (c *Connection) acquireWriter(ctx context.Context) error {
 // writer admission and may acquire an owner guard and return its
 // release function. It must honor ctx and must not call back into the
 // connection. The guard is released before this method returns.
+// Parameters are encoded synchronously before admission; cancellation cannot
+// interrupt a custom JSON marshaler once it has started.
 // A nil handle and an error matching *RequestNotSentError prove that this
 // request did not reach Write. Any non-nil handle means Write was attempted:
 // do not replay based on the returned error, even if it wraps that type.
@@ -131,6 +133,17 @@ func (c *Connection) acquireWriter(ctx context.Context) error {
 // The owner remains responsible for closing the streams.
 func (c *ClientSideConnection) BeginBoundedExtension(ctx context.Context, method string, params any, beforeWrite func(context.Context) (release func(), err error)) (*BoundedExtensionRequest, error) {
 	if err := validateExtensionMethodName(method); err != nil {
+		return nil, &RequestNotSentError{err}
+	}
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return nil, &RequestNotSentError{errors.New("bounded extension requires a context deadline")}
+	}
+	w, ok := c.conn.w.(writeDeadlineSetter)
+	if !ok || c.conn.boundedWriteBaseline == nil {
+		return nil, &RequestNotSentError{ErrBoundedWriteUnsupported}
+	}
+	if err := c.conn.checkWriteAdmission(ctx, deadline); err != nil {
 		return nil, &RequestNotSentError{err}
 	}
 	msg, id, err := c.conn.prepareRequest(method, params)
@@ -145,7 +158,7 @@ func (c *ClientSideConnection) BeginBoundedExtension(ctx context.Context, method
 	r := &BoundedExtensionRequest{
 		conn: c.conn, id: id, replies: make(chan boundedExtensionReply, 2), closed: make(chan struct{}),
 	}
-	started, err := c.conn.writeBoundedExtension(ctx, frame, r, beforeWrite)
+	started, err := c.conn.writeBoundedExtension(ctx, w, deadline, frame, r, beforeWrite)
 	if !started {
 		r.Close()
 		return nil, err
@@ -153,16 +166,8 @@ func (c *ClientSideConnection) BeginBoundedExtension(ctx context.Context, method
 	return r, err
 }
 
-func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r *BoundedExtensionRequest, beforeWrite func(context.Context) (func(), error)) (started bool, err error) {
-	deadline, ok := ctx.Deadline()
-	if !ok {
-		return false, &RequestNotSentError{errors.New("bounded extension requires a context deadline")}
-	}
-	w, ok := c.w.(writeDeadlineSetter)
+func (c *Connection) writeBoundedExtension(ctx context.Context, w writeDeadlineSetter, deadline time.Time, frame []byte, r *BoundedExtensionRequest, beforeWrite func(context.Context) (func(), error)) (started bool, err error) {
 	baseline := c.boundedWriteBaseline
-	if !ok || baseline == nil {
-		return false, &RequestNotSentError{ErrBoundedWriteUnsupported}
-	}
 	if err := c.acquireWriter(ctx); err != nil {
 		return false, &RequestNotSentError{err}
 	}

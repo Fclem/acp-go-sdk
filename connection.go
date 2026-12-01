@@ -1161,6 +1161,9 @@ func (c *Connection) SendRequestNoResult(ctx context.Context, method string, par
 }
 
 func (c *Connection) SendNotification(ctx context.Context, method string, params any) error {
+	if c.writeBroken.Load() {
+		return requestSendError(ErrPeerDisconnected)
+	}
 	select {
 	case <-ctx.Done():
 		return NewInternalError(map[string]any{"error": ctx.Err().Error()})
@@ -1195,14 +1198,17 @@ func (c *Connection) prepareNotification(method string, params any) (anyMessage,
 	return msg, nil
 }
 
-// Done returns a channel that is closed when the underlying reader loop exits
-// (typically when the peer disconnects or the input stream is closed).
+// Done signals that the connection is unusable, either because the receive
+// loop is shutting down or because the writer was invalidated.
+// It does not wait for the receive loop to exit.
 func (c *Connection) Done() <-chan struct{} {
 	return c.ctx.Done()
 }
 
 // NotificationsDone closes after the receive loop stops and the notification
 // worker finishes handling all queued notifications.
+// After writer invalidation, the stream owner must close or otherwise unblock
+// the borrowed reader before waiting for NotificationsDone.
 func (c *Connection) NotificationsDone() <-chan struct{} {
 	return c.notificationsDone
 }
