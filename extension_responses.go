@@ -88,10 +88,17 @@ func (c *Connection) findBoundedResponse(line []byte) *BoundedExtensionRequest {
 			}
 		}
 		end = jsonFieldEnd(line)
-		if end == 0 || end == len(line) || line[end] != ',' {
+		if end == 0 || end == len(line) {
 			return nil
 		}
-		line = line[end+1:]
+		switch line[end] {
+		case ',':
+			line = line[end+1:]
+		case '"': // Candidate member after a missing comma.
+			line = line[end:]
+		default:
+			return nil
+		}
 	}
 }
 
@@ -132,13 +139,17 @@ func jsonStringEnd(raw []byte) int {
 	return 0
 }
 
-// jsonFieldEnd scans to the next top-level comma or object close. It skips
-// nested fields and strings without allocating or validating the value.
+// jsonFieldEnd scans to the next top-level comma or object close. A quoted
+// token after a complete value also marks a candidate member boundary;
+// strictResponseFields still rejects the missing comma.
 func jsonFieldEnd(raw []byte) int {
 	depth := 0
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
 		case '"':
+			if depth == 0 && i != 0 && json.Valid(raw[:i]) {
+				return i
+			}
 			n := jsonStringEnd(raw[i:])
 			if n == 0 {
 				return 0

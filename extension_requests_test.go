@@ -338,6 +338,7 @@ func TestBoundedExtensionResponseScope(t *testing.T) {
 		{"aliased id", `{"id":%[1]s,"ID":%[1]s,"jsonrpc":"2.0","result":{}}`, 0},
 		{"aliased error code", `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"Code":-32601,"message":"invalid"}}`, 0},
 		{"non-JSON trailing whitespace", `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid"}}` + "\u00a0", 0},
+		{"missing comma before id", `{"result":{"nested":[{}]} "id":%s,"jsonrpc":"2.0"}`, 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, client, peer, reader := testBoundedRPC(t)
