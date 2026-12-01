@@ -190,18 +190,20 @@ earlier of the baseline and request deadlines and restores the baseline
 before other writes can proceed, even if setting the request deadline failed.
 Without opt-in, the SDK leaves the writer's deadline untouched. Probe with
 `SupportsBoundedExtensionRequests` before advertising the capability.
-A failed probe also attempts to restore the baseline before other writes.
+The probe tries a finite deadline and restores the baseline before other
+writes can proceed.
 `ErrBoundedWriteUnsupported` indicates missing opt-in or unsupported deadline
 operations, not other failures to set a deadline.
 
 The request uses a context-aware writer gate and an optional final owner
 check before the synchronous write.
 
-`RequestNotSentError` means the request never reached the writer. Once the
-writer is called, a write error returns a non-nil handle and does not prove
-non-delivery; do not replay on that error. A partial write or an unrecoverable
-deadline state closes the connection's `Done` channel. The caller still owns
-and must close the streams.
+A nil handle together with `errors.As(err, &notSent)` (where `notSent` is a
+`*RequestNotSentError`) proves the request never reached `Write`. A non-nil
+handle means `Write` was attempted. Do not replay based on its error, even
+if the writer itself wraps `RequestNotSentError` from another operation.
+A partial write or an unrecoverable deadline state closes the connection's
+`Done` channel. The caller still owns and must close the streams.
 
 The handle validates responses for this request only, rejecting case aliases
 of reserved fields. A wait timeout does not cancel the peer or discard

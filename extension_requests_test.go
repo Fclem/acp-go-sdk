@@ -16,6 +16,15 @@ import (
 	"time"
 )
 
+type clearOnlyDeadlineWriter struct{ io.Writer }
+
+func (w clearOnlyDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
+	if deadline.IsZero() {
+		return nil
+	}
+	return os.ErrNoDeadline
+}
+
 func TestBoundedExtensionWriterCapability(t *testing.T) {
 	conn, peer := net.Pipe()
 	defer conn.Close()
@@ -27,6 +36,7 @@ func TestBoundedExtensionWriterCapability(t *testing.T) {
 	}{
 		{"deadline-capable", conn, true},
 		{"undeadlined", io.Discard, false},
+		{"clear-only", clearOnlyDeadlineWriter{io.Discard}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r, w := io.Pipe()

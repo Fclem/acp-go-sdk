@@ -24,8 +24,9 @@ type BoundedExtensionRequest struct {
 	invalidReported bool                  // receive goroutine only
 }
 
-// RequestNotSentError proves that the underlying writer was never called for
-// this request. A write error, including a write deadline, is not that proof.
+// RequestNotSentError describes a pre-write failure. For BeginBoundedExtension,
+// only a nil handle together with this error type proves no write was attempted.
+// Errors from a writer can themselves wrap this type from another operation.
 type RequestNotSentError struct{ cause error }
 
 func (e *RequestNotSentError) Error() string { return "request not sent: " + e.cause.Error() }
@@ -58,9 +59,9 @@ func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 }
 
 // SupportsBoundedExtensionRequests reports whether WithBoundedExtensionWrites
-// is enabled and the writer accepts a write deadline. Call during initialization,
-// before advertising bounded delivery.
-// If the probe fails and the baseline cannot be restored, Done closes.
+// is enabled and a finite write deadline can be set and the baseline restored.
+// Call during initialization, before advertising bounded delivery.
+// If the baseline cannot be restored, Done closes.
 func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Context) bool {
 	w, ok := c.conn.w.(writeDeadlineSetter)
 	baseline := c.conn.boundedWriteBaseline
@@ -68,11 +69,13 @@ func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Cont
 		return false
 	}
 	defer func() { <-c.conn.writeGate }()
-	if err := w.SetWriteDeadline(*baseline); err != nil {
-		c.conn.restoreWriteDeadline(w, *baseline, err)
-		return false
+	probeDeadline := time.Now()
+	if !baseline.IsZero() && baseline.Before(probeDeadline) {
+		probeDeadline = *baseline
 	}
-	return true
+	setupErr := w.SetWriteDeadline(probeDeadline)
+	restoreErr := c.conn.restoreWriteDeadline(w, *baseline, setupErr)
+	return setupErr == nil && restoreErr == nil
 }
 
 // restoreWriteDeadline runs with the writer gate held.
@@ -112,8 +115,9 @@ func (c *Connection) acquireWriter(ctx context.Context) error {
 // writer admission and may acquire an owner guard and return its
 // release function. It must honor ctx and must not call back into the
 // connection. The guard is released before this method returns.
-// A write error returns a handle when bytes may have reached the peer;
-// that handle is for late correlation, not for proving non-admission.
+// A nil handle and an error matching *RequestNotSentError prove that this
+// request did not reach Write. Any non-nil handle means Write was attempted:
+// do not replay based on the returned error, even if it wraps that type.
 // The caller must Close any non-nil handle when it is no longer needed,
 // including when this method returns an error.
 //
