@@ -337,6 +337,7 @@ func TestBoundedExtensionResponseScope(t *testing.T) {
 		{"aliased result with inbound method", `{"id":%s,"jsonrpc":"2.0","method":"_other","Result":{}}`, 0},
 		{"aliased id", `{"id":%[1]s,"ID":%[1]s,"jsonrpc":"2.0","result":{}}`, 0},
 		{"aliased error code", `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"Code":-32601,"message":"invalid"}}`, 0},
+		{"non-JSON trailing whitespace", `{"id":%s,"jsonrpc":"2.0","error":{"code":-32602,"message":"invalid"}}` + "\u00a0", 0},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, client, peer, reader := testBoundedRPC(t)
@@ -441,10 +442,10 @@ func TestBoundedExtensionLateResponse(t *testing.T) {
 		response.Error == nil || response.Error.Code != -32601 {
 		t.Fatalf("same-ID inbound call did not get its own response: %s (%v)", frame, err)
 	}
-	sendRPC(t, peer, `{"id":%s,"jsonrpc":"1.0","result":{}}`, id)
+	sendRPC(t, peer, boundedResultFrame+"\u00a0", id)
 	_, err = result.request.Wait(ctx)
 	requireRemoteOrigin(t, err, false)
-	sendRPC(t, peer, boundedResultFrame, id)
+	sendRPC(t, peer, boundedResultFrame+" \t\r", id)
 	if raw, err := result.request.Wait(ctx); err != nil || string(raw) != `{"outcome":"injected"}` {
 		t.Fatalf("late validated result = %s, %v", raw, err)
 	}

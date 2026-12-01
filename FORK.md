@@ -210,7 +210,8 @@ write closes the connection's `Done` channel, as does an unrecoverable deadline
 state. The caller still owns and must close the streams.
 
 The handle validates responses for this request only, rejecting case aliases
-and duplicate fields. A malformed response that carries a pending bounded ID
+and duplicate fields and requiring JSON whitespace after the closing brace.
+A malformed response that carries a pending bounded ID
 cannot complete an ordinary call through a conflicting ID. A wait timeout
 does not cancel the peer or discard correlation, so callers can observe a
 late response.

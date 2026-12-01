@@ -142,5 +142,5 @@ func strictResponseFields(raw []byte, visitID func(json.RawMessage), reserved ..
 	}
 	token, err := d.Token()
 	return fields, valid && err == nil && token == json.Delim('}') &&
-		len(bytes.TrimSpace(raw[d.InputOffset():])) == 0
+		len(bytes.Trim(raw[d.InputOffset():], " \t\r\n")) == 0
 }
