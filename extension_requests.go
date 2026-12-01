@@ -229,10 +229,13 @@ func (c *Connection) checkWriteAdmission(ctx context.Context, deadline time.Time
 	return nil
 }
 
+// invalidateWriter runs with the writer gate held.
 func (c *Connection) invalidateWriter(err error) {
-	// The receive loop reads the cancellation cause when it sees writeBroken.
-	c.cancel(err)
-	c.writeBroken.Store(true)
+	if !c.writeBroken.Load() {
+		c.writeFailure = err
+		c.writeBroken.Store(true)
+		c.cancel(err)
+	}
 }
 
 // Wait observes a correlated response without a notification delivery barrier.

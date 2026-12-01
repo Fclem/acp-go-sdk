@@ -207,8 +207,9 @@ handle means `Write` was attempted. Do not replay based on its error, even
 if the writer itself wraps `RequestNotSentError` from another operation.
 On opted-in connections, a partial frame from either an ordinary or a bounded
 write closes the connection's `Done` channel, as does an unrecoverable deadline
-state. Subsequent ordinary requests and notifications report
-`ErrPeerDisconnected`. The caller still owns and must close the streams.
+state. Writer invalidation is visible before `Done` closes, so subsequent
+ordinary requests and notifications report `ErrPeerDisconnected`. The
+caller still owns and must close the streams.
 After writer invalidation, the v1 client caller must close or unblock the
 borrowed reader. `Done` does not mean that reads have stopped. If using the
 underlying `Connection` or the v2 client, unblock the reader before waiting

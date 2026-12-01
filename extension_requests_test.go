@@ -691,9 +691,8 @@ func TestBoundedExtensionDrainsNotificationsAfterCanceledAdmission(t *testing.T)
 	case <-ctx.Done():
 		t.Fatal("notification handler did not start")
 	}
-	// Invalidation publishes cancellation before the broken-writer flag.
-	// Exercise this order by keeping the flag unpublished until the receiver
-	// has had to observe cancellation at byte-budget admission.
+	// Drive the byte-budget cancellation path independently of the earlier
+	// broken-writer check in the receive loop.
 	conn.cancel(io.ErrShortWrite)
 	sendRPC(t, peer, notification)
 	close(release)

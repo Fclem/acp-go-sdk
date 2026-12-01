@@ -219,6 +219,7 @@ type Connection struct {
 	mu                   sync.Mutex
 	writeGate            chan struct{}
 	writeBroken          atomic.Bool
+	writeFailure         error // immutable once writeBroken is published
 	nextID               atomic.Uint64
 	pending              map[string]*pendingResponse
 	pendingBounded       map[string]*BoundedExtensionRequest
@@ -567,16 +568,16 @@ func (c *Connection) receive() {
 
 	for {
 		line, err := readJSONRPCLine(reader, maxJSONRPCLineBytes)
+		if c.writeBroken.Load() {
+			c.shutdownReceive(c.writeFailure)
+			return
+		}
 		if err != nil {
 			cause := errors.New("peer connection closed")
 			if !errors.Is(err, io.EOF) {
 				cause = err
 			}
 			c.shutdownReceive(cause)
-			return
-		}
-		if c.writeBroken.Load() {
-			c.shutdownReceive(context.Cause(c.ctx))
 			return
 		}
 		if len(bytes.TrimSpace(line)) == 0 {

@@ -147,8 +147,13 @@ func jsonFieldEnd(raw []byte) int {
 	for i := 0; i < len(raw); i++ {
 		switch raw[i] {
 		case '"':
-			if depth == 0 && i != 0 && json.Valid(raw[:i]) {
-				return i
+			if depth == 0 && i != 0 {
+				// This is either the next member or an invalid value.
+				// Don't rescan the prefix again at later quotes.
+				if json.Valid(raw[:i]) {
+					return i
+				}
+				return 0
 			}
 			n := jsonStringEnd(raw[i:])
 			if n == 0 {
