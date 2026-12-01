@@ -75,6 +75,8 @@ func (c *Connection) acquireWriter(ctx context.Context) error {
 // connection. The guard is released before this method returns.
 // A write error returns a handle when bytes may have reached the peer;
 // that handle is for late correlation, not for proving non-admission.
+// The caller must Close any non-nil handle when it is no longer needed,
+// including when this method returns an error.
 //
 // The connection borrows its streams. If a partial write invalidates framing,
 // Done closes; the owner remains responsible for closing the streams.
@@ -175,8 +177,9 @@ func (c *Connection) checkWriteAdmission(ctx context.Context, deadline time.Time
 }
 
 func (c *Connection) invalidateWriter(err error) {
-	c.writeBroken.Store(true)
+	// The receive loop reads the cancellation cause when it sees writeBroken.
 	c.cancel(err)
+	c.writeBroken.Store(true)
 }
 
 // Wait observes the response without waiting for preceding notifications to

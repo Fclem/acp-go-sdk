@@ -899,6 +899,14 @@ func (c *Connection) sendMessage(msg anyMessage) error {
 	return err
 }
 
+func requestSendError(err error) *RequestError {
+	data := map[string]any{"error": err.Error()}
+	if err == ErrPeerDisconnected {
+		return newInternalErrorWithCause(data, ErrPeerDisconnected)
+	}
+	return NewInternalError(data)
+}
+
 // SendRequest sends a JSON-RPC request and returns a typed result.
 // For methods that do not return a result, use SendRequestNoResult instead.
 func SendRequest[T any](c *Connection, ctx context.Context, method string, params any) (T, error) {
@@ -916,7 +924,7 @@ func SendRequest[T any](c *Connection, ctx context.Context, method string, param
 
 	if err := c.sendMessage(msg); err != nil {
 		c.cleanupPending(idKey)
-		return result, NewInternalError(map[string]any{"error": err.Error()})
+		return result, requestSendError(err)
 	}
 
 	resp, err := c.waitForResponse(ctx, pr, idKey)
@@ -1128,7 +1136,7 @@ func (c *Connection) SendRequestNoResult(ctx context.Context, method string, par
 
 	if err := c.sendMessage(msg); err != nil {
 		c.cleanupPending(idKey)
-		return NewInternalError(map[string]any{"error": err.Error()})
+		return requestSendError(err)
 	}
 
 	resp, err := c.waitForResponse(ctx, pr, idKey)
