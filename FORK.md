@@ -215,6 +215,10 @@ A malformed response that carries a pending bounded ID
 cannot complete an ordinary call through a conflicting ID. A wait timeout
 does not cancel the peer or discard correlation, so callers can observe a
 late response.
+Bounded waits do not wait for preceding notifications to finish once the
+reply is read. Inbound byte-budget backpressure can still pause the shared
+receiver before it reads the reply; do not rely on independent reply progress
+from a notification handler that can hold up byte admission.
 Always close a non-nil handle when it is no longer needed, even if it came with
 a write error. Ordinary extension calls retain their API and response parsing.
 No schema or generated bindings changed.

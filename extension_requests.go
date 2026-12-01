@@ -230,9 +230,13 @@ func (c *Connection) invalidateWriter(err error) {
 	c.writeBroken.Store(true)
 }
 
-// Wait observes the response without waiting for preceding notifications to
-// drain. Timing out does not send cancellation or retire the request: the
-// owner can call Wait again for a late reply. Use one waiter at a time.
+// Wait observes a correlated response without a notification delivery barrier.
+// WithMaxQueuedNotificationBytes can still pause the shared receiver before it
+// reads the reply. A notification handler must not wait for that receiver to
+// advance while the handler itself is holding up byte admission.
+//
+// Timing out does not send cancellation or retire the request: the owner can
+// call Wait again for a late reply. Use one waiter at a time.
 // A response validated before the wait's deadline can be read after it.
 // A malformed correlated reply returns a local RequestError without retiring
 // the request. The first valid envelope ends correlation.
