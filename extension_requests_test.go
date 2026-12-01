@@ -9,6 +9,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"runtime"
 	"strings"
@@ -51,21 +53,25 @@ func TestBoundedExtensionWriterCapability(t *testing.T) {
 	}
 }
 
-func TestBoundedExtensionRejectsUnhandshakenTLS(t *testing.T) {
+func TestBoundedExtensionRejectsDirectTLS(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	conn, peer := net.Pipe()
-	defer peer.Close()
-	defer conn.Close()
-	transport := tls.Client(conn, &tls.Config{ServerName: "agent.example"})
+	server := httptest.NewTLSServer(nil)
+	defer server.Close()
+	config := server.Client().Transport.(*http.Transport).TLSClientConfig
+	transport, err := tls.Dial("tcp", server.Listener.Addr().String(), config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer transport.Close()
 	client := NewClientSideConnection(nil, transport, transport, WithBoundedExtensionWrites(time.Time{}))
 	if client.SupportsBoundedExtensionRequests(ctx) {
-		t.Fatal("advertised bounded writes before TLS handshake")
+		t.Fatal("advertised bounded writes on a direct TLS connection")
 	}
 	result := boundedResult(t, ctx, beginBounded(client, ctx, nil, nil))
 	checkNotSent(t, result.err, ErrBoundedWriteUnsupported)
 	if result.request != nil {
-		t.Fatal("returned a handle before TLS handshake")
+		t.Fatal("returned a bounded handle on a direct TLS connection")
 	}
 }
 

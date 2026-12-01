@@ -192,9 +192,9 @@ Without opt-in, the SDK leaves the writer's deadline untouched. Probe with
 `SupportsBoundedExtensionRequests` before advertising the capability.
 The probe tries a finite deadline and restores the baseline before other
 writes can proceed. It checks the setter; the writer and any wrappers must
-honor the deadline for the entire synchronous `Write`. Complete any TLS
-handshake before constructing the SDK connection. A directly supplied
-unhandshaken `*tls.Conn` does not support bounded writes.
+honor the deadline for the entire synchronous `Write` without affecting
+read-side protocol work. Direct `*tls.Conn` writers support ordinary calls
+but not bounded writes, even after handshake.
 `ErrBoundedWriteUnsupported` indicates missing opt-in or unavailable deadline
 support, not other failures to set a deadline.
 

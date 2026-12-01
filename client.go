@@ -18,12 +18,10 @@ type ClientSideConnection struct {
 // provided Client implementation.
 func NewClientSideConnection(client Client, peerInput io.Writer, peerOutput io.Reader, opts ...ConnectionOption) *ClientSideConnection {
 	options := newConnectionOptions(opts...)
-	// Check before starting the receive loop: TLS reads can start a handshake
-	// and hold the lock needed by ConnectionState while waiting on the peer.
-	if options.boundedWriteBaseline != nil {
-		if conn, ok := peerInput.(*tls.Conn); ok && !conn.ConnectionState().HandshakeComplete {
-			options.boundedWriteBaseline = nil
-		}
+	// TLS uses write deadlines for read-side protocol work too, outside the
+	// SDK's writer gate. Keep direct TLS on the ordinary transport path.
+	if _, ok := peerInput.(*tls.Conn); ok {
+		options.boundedWriteBaseline = nil
 	}
 	csc := &ClientSideConnection{
 		client:                        client,

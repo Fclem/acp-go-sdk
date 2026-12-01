@@ -53,10 +53,9 @@ func writeDeadlineUnsupported(err error) bool {
 // A writer that cannot set deadlines should report os.ErrNoDeadline or
 // errors.ErrUnsupported without changing its deadline.
 //
-// The write deadline must bound the entire synchronous Write, including
-// work done by any wrapper. Complete TLS handshakes before creating the
-// SDK connection; a directly supplied unhandshaken *tls.Conn disables
-// bounded writes.
+// The write deadline must bound the entire synchronous Write, including work
+// done by wrappers, and must not affect read-side protocol work. Direct
+// *tls.Conn writers do not support bounded writes, even after handshake.
 func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 	return func(o *connectionOptions) {
 		o.boundedWriteBaseline = &baseline
