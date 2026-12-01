@@ -190,6 +190,9 @@ earlier of the baseline and request deadlines and restores the baseline
 before other writes can proceed, even if setting the request deadline failed.
 Without opt-in, the SDK leaves the writer's deadline untouched. Probe with
 `SupportsBoundedExtensionRequests` before advertising the capability.
+A failed probe also attempts to restore the baseline before other writes.
+`ErrBoundedWriteUnsupported` indicates missing opt-in or unsupported deadline
+operations, not other failures to set a deadline.
 
 The request uses a context-aware writer gate and an optional final owner
 check before the synchronous write.

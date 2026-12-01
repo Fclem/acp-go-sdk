@@ -60,6 +60,7 @@ func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 // SupportsBoundedExtensionRequests reports whether WithBoundedExtensionWrites
 // is enabled and the writer accepts a write deadline. Call during initialization,
 // before advertising bounded delivery.
+// If the probe fails and the baseline cannot be restored, Done closes.
 func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Context) bool {
 	w, ok := c.conn.w.(writeDeadlineSetter)
 	baseline := c.conn.boundedWriteBaseline
@@ -67,7 +68,23 @@ func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Cont
 		return false
 	}
 	defer func() { <-c.conn.writeGate }()
-	return w.SetWriteDeadline(*baseline) == nil
+	if err := w.SetWriteDeadline(*baseline); err != nil {
+		c.conn.restoreWriteDeadline(w, *baseline, err)
+		return false
+	}
+	return true
+}
+
+// restoreWriteDeadline runs with the writer gate held.
+func (c *Connection) restoreWriteDeadline(w writeDeadlineSetter, baseline time.Time, setupErr error) error {
+	err := w.SetWriteDeadline(baseline)
+	// A writer that rejected both operations as unsupported has no deadline
+	// state to restore. Other errors may leave it changed.
+	if err == nil || (writeDeadlineUnsupported(setupErr) && writeDeadlineUnsupported(err)) {
+		return nil
+	}
+	c.invalidateWriter(err)
+	return err
 }
 
 func (c *Connection) acquireWriter(ctx context.Context) error {
@@ -148,20 +165,15 @@ func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r 
 	}
 	setupErr := w.SetWriteDeadline(writeDeadline)
 	defer func() {
-		if restoreErr := w.SetWriteDeadline(*baseline); restoreErr != nil {
-			// A writer that rejected both operations as unsupported has no
-			// deadline state to restore. Other errors may leave it changed.
-			if writeDeadlineUnsupported(setupErr) && writeDeadlineUnsupported(restoreErr) {
-				return
-			}
-			c.invalidateWriter(restoreErr)
-			if err == nil {
-				err = restoreErr
-			}
+		if restoreErr := c.restoreWriteDeadline(w, *baseline, setupErr); err == nil {
+			err = restoreErr
 		}
 	}()
 	if setupErr != nil {
-		return false, &RequestNotSentError{fmt.Errorf("%w: %w", ErrBoundedWriteUnsupported, setupErr)}
+		if writeDeadlineUnsupported(setupErr) {
+			return false, &RequestNotSentError{fmt.Errorf("%w: %w", ErrBoundedWriteUnsupported, setupErr)}
+		}
+		return false, &RequestNotSentError{setupErr}
 	}
 	if err := c.checkWriteAdmission(ctx, deadline); err != nil {
 		return false, &RequestNotSentError{err}

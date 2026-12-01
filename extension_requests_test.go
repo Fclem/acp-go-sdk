@@ -108,6 +108,31 @@ func (w failedDeadlineSetupWriter) SetWriteDeadline(deadline time.Time) error {
 	return w.setupErr
 }
 
+func TestBoundedExtensionFailedProbeClosesWriterIfBaselineCannotBeRestored(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	baseline, _ := ctx.Deadline()
+	if err := conn.SetWriteDeadline(baseline); err != nil {
+		t.Fatal(err)
+	}
+	writer := failedDeadlineSetupWriter{Conn: conn, setupErr: io.ErrUnexpectedEOF, changesDeadline: true}
+	client := NewClientSideConnection(nil, writer, conn, WithBoundedExtensionWrites(baseline))
+	if client.SupportsBoundedExtensionRequests(ctx) {
+		t.Fatal("probe reported support despite failing to set the deadline")
+	}
+	select {
+	case <-client.Done():
+	default:
+		t.Fatal("connection remained open with an unrecovered write deadline")
+	}
+	if _, err := client.CallExtension(ctx, "_legacy", nil); !errors.Is(err, ErrPeerDisconnected) {
+		t.Fatalf("ordinary extension after failed probe and rollback: %v, want peer disconnect", err)
+	}
+}
+
 func TestBoundedExtensionDeadlineSetupFailure(t *testing.T) {
 	for _, tc := range []struct {
 		name                 string
@@ -134,6 +159,10 @@ func TestBoundedExtensionDeadlineSetupFailure(t *testing.T) {
 			client := NewClientSideConnection(nil, writer, conn, WithBoundedExtensionWrites(time.Time{}))
 			result := boundedResult(t, ctx, beginBounded(client, ctx, nil, nil))
 			checkNotSent(t, result.err, tc.setupErr)
+			wantUnsupported := tc.setupErr == os.ErrNoDeadline || tc.setupErr == errors.ErrUnsupported
+			if got := errors.Is(result.err, ErrBoundedWriteUnsupported); got != wantUnsupported {
+				t.Fatalf("unsupported deadline classification = %v, want %v: %v", got, wantUnsupported, result.err)
+			}
 			if result.request != nil {
 				t.Fatal("deadline setup failure returned a request handle")
 			}
