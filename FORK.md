@@ -187,17 +187,17 @@ deadline and opt-in through `WithBoundedExtensionWrites(baseline)`. Pass the
 writer's existing write deadline, or `time.Time{}` for a writer with none.
 After opting in, only the connection may set that deadline. It uses the
 earlier of the baseline and request deadlines and restores the baseline
-before other writes can proceed. Without opt-in, the SDK leaves the writer's
-deadline untouched. Probe with `SupportsBoundedExtensionRequests` before
-advertising the capability.
+before other writes can proceed, even if setting the request deadline failed.
+Without opt-in, the SDK leaves the writer's deadline untouched. Probe with
+`SupportsBoundedExtensionRequests` before advertising the capability.
 
 The request uses a context-aware writer gate and an optional final owner
 check before the synchronous write.
 
 `RequestNotSentError` means the request never reached the writer. Once the
 writer is called, a write error returns a non-nil handle and does not prove
-non-delivery; do not replay on that error. A partial write closes the
-connection's `Done` channel because framing is broken. The caller still owns
+non-delivery; do not replay on that error. A partial write or an unrecoverable
+deadline state closes the connection's `Done` channel. The caller still owns
 and must close the streams.
 
 The handle validates responses for this request only, rejecting case aliases

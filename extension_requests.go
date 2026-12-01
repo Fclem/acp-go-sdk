@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 )
@@ -32,10 +33,14 @@ func (e *RequestNotSentError) Unwrap() error { return e.cause }
 
 // ErrBoundedWriteUnsupported indicates that bounded writes were not enabled
 // or the writer does not support a write deadline.
-var ErrBoundedWriteUnsupported = errors.New("writer does not support bounded writes")
+var ErrBoundedWriteUnsupported = errors.New("bounded extension writes are disabled or unsupported")
 
 type writeDeadlineSetter interface {
 	SetWriteDeadline(time.Time) error
+}
+
+func writeDeadlineUnsupported(err error) bool {
+	return errors.Is(err, os.ErrNoDeadline) || errors.Is(err, errors.ErrUnsupported)
 }
 
 // WithBoundedExtensionWrites gives the connection control of its writer's
@@ -44,6 +49,8 @@ type writeDeadlineSetter interface {
 // baseline and request deadlines, and restores the baseline before other
 // writes can proceed. The caller must not change the writer deadline after
 // opting in. Without this option, the connection leaves the deadline alone.
+// A writer that cannot set deadlines should report os.ErrNoDeadline or
+// errors.ErrUnsupported without changing its deadline.
 func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 	return func(o *connectionOptions) {
 		o.boundedWriteBaseline = &baseline
@@ -93,8 +100,9 @@ func (c *Connection) acquireWriter(ctx context.Context) error {
 // The caller must Close any non-nil handle when it is no longer needed,
 // including when this method returns an error.
 //
-// The connection borrows its streams. If a partial write invalidates framing,
-// Done closes; the owner remains responsible for closing the streams.
+// The connection borrows its streams. Done closes if a partial write
+// invalidates framing or the writer's deadline state cannot be restored.
+// The owner remains responsible for closing the streams.
 func (c *ClientSideConnection) BeginBoundedExtension(ctx context.Context, method string, params any, beforeWrite func(context.Context) (release func(), err error)) (*BoundedExtensionRequest, error) {
 	if err := validateExtensionMethodName(method); err != nil {
 		return nil, &RequestNotSentError{err}
@@ -138,17 +146,23 @@ func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r 
 	if !baseline.IsZero() && baseline.Before(deadline) {
 		writeDeadline = *baseline
 	}
-	if err := w.SetWriteDeadline(writeDeadline); err != nil {
-		return false, &RequestNotSentError{fmt.Errorf("%w: %w", ErrBoundedWriteUnsupported, err)}
-	}
+	setupErr := w.SetWriteDeadline(writeDeadline)
 	defer func() {
 		if restoreErr := w.SetWriteDeadline(*baseline); restoreErr != nil {
+			// A writer that rejected both operations as unsupported has no
+			// deadline state to restore. Other errors may leave it changed.
+			if writeDeadlineUnsupported(setupErr) && writeDeadlineUnsupported(restoreErr) {
+				return
+			}
 			c.invalidateWriter(restoreErr)
 			if err == nil {
 				err = restoreErr
 			}
 		}
 	}()
+	if setupErr != nil {
+		return false, &RequestNotSentError{fmt.Errorf("%w: %w", ErrBoundedWriteUnsupported, setupErr)}
+	}
 	if err := c.checkWriteAdmission(ctx, deadline); err != nil {
 		return false, &RequestNotSentError{err}
 	}

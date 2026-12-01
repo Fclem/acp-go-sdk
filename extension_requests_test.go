@@ -85,6 +85,75 @@ func TestBoundedExtensionPreservesWriterBaseline(t *testing.T) {
 	}
 }
 
+type failedDeadlineSetupWriter struct {
+	net.Conn
+	setupErr, restoreErr error
+	changesDeadline      bool
+}
+
+func (w failedDeadlineSetupWriter) SetWriteDeadline(deadline time.Time) error {
+	if !w.changesDeadline {
+		return w.setupErr
+	}
+	if deadline.IsZero() {
+		if w.restoreErr != nil {
+			return w.restoreErr
+		}
+		return w.Conn.SetWriteDeadline(deadline)
+	}
+	// Model a setter that changes the underlying stream then reports failure.
+	if err := w.Conn.SetWriteDeadline(time.Unix(1, 0)); err != nil {
+		return err
+	}
+	return w.setupErr
+}
+
+func TestBoundedExtensionDeadlineSetupFailure(t *testing.T) {
+	for _, tc := range []struct {
+		name                 string
+		setupErr, restoreErr error
+		changesDeadline      bool
+	}{
+		{name: "baseline restored", setupErr: io.ErrUnexpectedEOF, changesDeadline: true},
+		{name: "setup reports unsupported after changing deadline", setupErr: errors.ErrUnsupported, changesDeadline: true},
+		{name: "rollback fails", setupErr: io.ErrUnexpectedEOF, restoreErr: io.ErrClosedPipe, changesDeadline: true},
+		{name: "no deadline support", setupErr: os.ErrNoDeadline},
+		{name: "unsupported operation", setupErr: errors.ErrUnsupported},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			conn, peer := net.Pipe()
+			defer conn.Close()
+			defer peer.Close()
+			deadline, _ := ctx.Deadline()
+			if err := peer.SetReadDeadline(deadline); err != nil {
+				t.Fatal(err)
+			}
+			writer := failedDeadlineSetupWriter{conn, tc.setupErr, tc.restoreErr, tc.changesDeadline}
+			client := NewClientSideConnection(nil, writer, conn, WithBoundedExtensionWrites(time.Time{}))
+			result := boundedResult(t, ctx, beginBounded(client, ctx, nil, nil))
+			checkNotSent(t, result.err, tc.setupErr)
+			if result.request != nil {
+				t.Fatal("deadline setup failure returned a request handle")
+			}
+
+			if tc.restoreErr != nil {
+				if _, err := client.CallExtension(ctx, "_legacy", nil); !errors.Is(err, ErrPeerDisconnected) {
+					t.Fatalf("ordinary extension after failed rollback: %v, want peer disconnect", err)
+				}
+				return
+			}
+			legacy := make(chan error, 1)
+			go func() { legacy <- client.NotifyExtension(ctx, "_legacy", nil) }()
+			readRPC(t, bufio.NewReader(peer), "_legacy")
+			if err := <-legacy; err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 type boundedTestResult struct {
 	request *BoundedExtensionRequest
 	err     error
