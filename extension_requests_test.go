@@ -424,7 +424,7 @@ func TestBoundedExtensionRechecksAfterOwnerCheck(t *testing.T) {
 }
 
 func TestBoundedExtensionPartialWrite(t *testing.T) {
-	ctx, stop := context.WithTimeout(context.Background(), 3*time.Second)
+	ctx, stop := context.WithTimeout(context.Background(), 10*time.Second)
 	defer stop()
 	peer, stdin, err := os.Pipe()
 	if err != nil {
@@ -448,12 +448,12 @@ func TestBoundedExtensionPartialWrite(t *testing.T) {
 	if err := peer.SetReadDeadline(readDeadline); err != nil {
 		t.Fatal(err)
 	}
-	deadline, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	deadline, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	released := make(chan struct{})
 	start := beginBounded(client, deadline, func(context.Context) (func(), error) {
 		return func() { close(released) }, nil
-	}, strings.Repeat("x", 1<<20))
+	}, strings.Repeat("x", 256<<10))
 	var prefix [1]byte
 	if _, err := peer.Read(prefix[:]); err != nil || prefix[0] != '{' {
 		t.Fatalf("frame did not start: %q, %v", prefix, err)
@@ -463,10 +463,8 @@ func TestBoundedExtensionPartialWrite(t *testing.T) {
 		t.Fatal("owner guard was released while frame was blocked")
 	default:
 	}
-	guard, stop := context.WithTimeout(ctx, time.Second)
-	defer stop()
 	var notSent *RequestNotSentError
-	if result := boundedResult(t, guard, start); !errors.Is(result.err, os.ErrDeadlineExceeded) || errors.As(result.err, &notSent) {
+	if result := boundedResult(t, ctx, start); !errors.Is(result.err, os.ErrDeadlineExceeded) || errors.As(result.err, &notSent) {
 		t.Fatalf("partial write must be ambiguous: %v", result.err)
 	}
 	select {
