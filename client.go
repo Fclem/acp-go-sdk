@@ -20,6 +20,7 @@ func NewClientSideConnection(client Client, peerInput io.Writer, peerOutput io.R
 	options := newConnectionOptions(opts...)
 	// TLS uses write deadlines for read-side protocol work too, outside the
 	// SDK's writer gate. Keep direct TLS on the ordinary transport path.
+	// Wrappers are subject to the deadline contract in WithBoundedExtensionWrites.
 	if _, ok := peerInput.(*tls.Conn); ok {
 		options.boundedWriteBaseline = nil
 	}
@@ -31,7 +32,7 @@ func NewClientSideConnection(client Client, peerInput io.Writer, peerOutput io.R
 	return csc
 }
 
-// Done signals disconnect or writer invalidation, not reader termination.
+// Done closes on receive shutdown or writer invalidation; it does not join the reader.
 func (c *ClientSideConnection) Done() <-chan struct{} { return c.conn.Done() }
 
 // SetLogger directs connection diagnostics to the provided logger.

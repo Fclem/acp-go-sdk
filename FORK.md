@@ -216,11 +216,11 @@ underlying `Connection` or the v2 client, unblock the reader before waiting
 on its `NotificationsDone` channel.
 
 The handle validates responses for this request only, rejecting case aliases
-and duplicate fields and requiring JSON whitespace after the closing brace.
+and duplicate fields and allowing only JSON whitespace after the closing brace.
 A malformed response with a pending bounded ID cannot complete an ordinary
 call through a conflicting ID. Only frames with a pending bounded ID undergo
-the extra envelope decode. Malformed replies report a local error when the
-receiver can identify the pending ID. Syntax errors can prevent that lookup.
+the extra envelope decode. Only the first malformed reply that the receiver
+can correlate reports a local error. Syntax errors can prevent that lookup.
 Neither malformed replies nor wait timeouts discard correlation or cancel
 the peer, so callers can observe a late response.
 Bounded waits do not wait for preceding notifications to finish once the

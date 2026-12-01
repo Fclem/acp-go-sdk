@@ -56,6 +56,8 @@ func writeDeadlineUnsupported(err error) bool {
 // The write deadline must bound the entire synchronous Write, including work
 // done by wrappers, and must not affect read-side protocol work. Direct
 // *tls.Conn writers do not support bounded writes, even after handshake.
+// Wrappers around TLS are not detected: do not opt in if they pass a temporary
+// write deadline through to the TLS stream.
 func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 	return func(o *connectionOptions) {
 		o.boundedWriteBaseline = &baseline
@@ -246,9 +248,9 @@ func (c *Connection) invalidateWriter(err error) {
 // Timing out does not send cancellation or retire the request: the owner can
 // call Wait again for a late reply. Use one waiter at a time.
 // A response validated before the wait's deadline can be read after it.
-// When the receiver can identify the pending ID in a malformed reply, Wait
-// reports a local RequestError without retiring the request. Syntax errors
-// can prevent ID discovery; such frames do not settle the request.
+// The first malformed reply that the receiver can correlate yields a local
+// RequestError without retiring the request. Further malformed replies are
+// ignored. Syntax errors can prevent ID discovery.
 // The first valid envelope ends correlation.
 func (r *BoundedExtensionRequest) Wait(ctx context.Context) (json.RawMessage, error) {
 	select {

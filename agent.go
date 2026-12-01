@@ -26,7 +26,7 @@ func NewAgentSideConnection(agent Agent, peerInput io.Writer, peerOutput io.Read
 	return asc
 }
 
-// Done signals disconnect or writer invalidation, not reader termination.
+// Done closes on receive shutdown or writer invalidation; it does not join the reader.
 func (c *AgentSideConnection) Done() <-chan struct{} { return c.conn.Done() }
 
 // SetLogger directs connection diagnostics to the provided logger.

@@ -101,7 +101,8 @@ _, err := client.Initialize(ctx, v2.InitializeRequest{
 ```
 
 Your application owns the agent process and its streams. `client.Done()`
-signals disconnect or writer invalidation, not reader termination.
+closes on receive shutdown or writer invalidation without waiting for the
+reader to exit.
 `client.NotificationsDone()` closes after reading stops and queued notification
 handlers return. After writer invalidation, close or unblock the reader before
 waiting for notification drain. Call the authentication and session methods
