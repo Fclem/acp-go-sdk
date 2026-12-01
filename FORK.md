@@ -191,9 +191,12 @@ before other writes can proceed, even if setting the request deadline failed.
 Without opt-in, the SDK leaves the writer's deadline untouched. Probe with
 `SupportsBoundedExtensionRequests` before advertising the capability.
 The probe tries a finite deadline and restores the baseline before other
-writes can proceed.
-`ErrBoundedWriteUnsupported` indicates missing opt-in or unsupported deadline
-operations, not other failures to set a deadline.
+writes can proceed. It checks the setter; the writer and any wrappers must
+honor the deadline for the entire synchronous `Write`. Complete any TLS
+handshake before constructing the SDK connection. A directly supplied
+unhandshaken `*tls.Conn` does not support bounded writes.
+`ErrBoundedWriteUnsupported` indicates missing opt-in or unavailable deadline
+support, not other failures to set a deadline.
 
 The request uses a context-aware writer gate and an optional final owner
 check before the synchronous write.
@@ -202,8 +205,9 @@ A nil handle together with `errors.As(err, &notSent)` (where `notSent` is a
 `*RequestNotSentError`) proves the request never reached `Write`. A non-nil
 handle means `Write` was attempted. Do not replay based on its error, even
 if the writer itself wraps `RequestNotSentError` from another operation.
-A partial write or an unrecoverable deadline state closes the connection's
-`Done` channel. The caller still owns and must close the streams.
+On opted-in connections, a partial frame from either an ordinary or a bounded
+write closes the connection's `Done` channel, as does an unrecoverable deadline
+state. The caller still owns and must close the streams.
 
 The handle validates responses for this request only, rejecting case aliases
 of reserved fields. A wait timeout does not cancel the peer or discard

@@ -1,6 +1,7 @@
 package acp
 
 import (
+	"crypto/tls"
 	"io"
 	"log/slog"
 )
@@ -17,6 +18,13 @@ type ClientSideConnection struct {
 // provided Client implementation.
 func NewClientSideConnection(client Client, peerInput io.Writer, peerOutput io.Reader, opts ...ConnectionOption) *ClientSideConnection {
 	options := newConnectionOptions(opts...)
+	// Check before starting the receive loop: TLS reads can start a handshake
+	// and hold the lock needed by ConnectionState while waiting on the peer.
+	if options.boundedWriteBaseline != nil {
+		if conn, ok := peerInput.(*tls.Conn); ok && !conn.ConnectionState().HandshakeComplete {
+			options.boundedWriteBaseline = nil
+		}
+	}
 	csc := &ClientSideConnection{
 		client:                        client,
 		allowedExtensionNotifications: options.allowedExtensionNotifications,

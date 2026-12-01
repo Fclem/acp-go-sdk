@@ -3,6 +3,7 @@ package acp
 import (
 	"bufio"
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +48,53 @@ func TestBoundedExtensionWriterCapability(t *testing.T) {
 				t.Fatalf("bounded extension writer support = %v, want %v", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestBoundedExtensionRejectsUnhandshakenTLS(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, peer := net.Pipe()
+	defer peer.Close()
+	defer conn.Close()
+	transport := tls.Client(conn, &tls.Config{ServerName: "agent.example"})
+	client := NewClientSideConnection(nil, transport, transport, WithBoundedExtensionWrites(time.Time{}))
+	if client.SupportsBoundedExtensionRequests(ctx) {
+		t.Fatal("advertised bounded writes before TLS handshake")
+	}
+	result := boundedResult(t, ctx, beginBounded(client, ctx, nil, nil))
+	checkNotSent(t, result.err, ErrBoundedWriteUnsupported)
+	if result.request != nil {
+		t.Fatal("returned a handle before TLS handshake")
+	}
+}
+
+type partialOrdinaryWriter struct {
+	net.Conn
+	calls int
+}
+
+func (w *partialOrdinaryWriter) Write([]byte) (int, error) {
+	w.calls++
+	return 1, io.ErrUnexpectedEOF
+}
+
+func TestBoundedExtensionRejectsWriterAfterOrdinaryPartialWrite(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	defer peer.Close()
+	writer := &partialOrdinaryWriter{Conn: conn}
+	client := NewClientSideConnection(nil, writer, conn, WithBoundedExtensionWrites(time.Time{}))
+	if _, err := client.CallExtension(ctx, "_legacy", nil); err == nil ||
+		!strings.Contains(err.Error(), io.ErrUnexpectedEOF.Error()) {
+		t.Fatalf("ordinary extension lost write error: %v", err)
+	}
+	result := boundedResult(t, ctx, beginBounded(client, ctx, nil, nil))
+	checkNotSent(t, result.err, ErrPeerDisconnected)
+	if result.request != nil || writer.calls != 1 {
+		t.Fatalf("bounded request used corrupted writer: handle=%v writes=%d", result.request, writer.calls)
 	}
 }
 

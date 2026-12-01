@@ -32,8 +32,8 @@ type RequestNotSentError struct{ cause error }
 func (e *RequestNotSentError) Error() string { return "request not sent: " + e.cause.Error() }
 func (e *RequestNotSentError) Unwrap() error { return e.cause }
 
-// ErrBoundedWriteUnsupported indicates that bounded writes were not enabled
-// or the writer does not support a write deadline.
+// ErrBoundedWriteUnsupported indicates that bounded writes are unavailable
+// for the configured transport or were not enabled.
 var ErrBoundedWriteUnsupported = errors.New("bounded extension writes are disabled or unsupported")
 
 type writeDeadlineSetter interface {
@@ -52,6 +52,11 @@ func writeDeadlineUnsupported(err error) bool {
 // opting in. Without this option, the connection leaves the deadline alone.
 // A writer that cannot set deadlines should report os.ErrNoDeadline or
 // errors.ErrUnsupported without changing its deadline.
+//
+// The write deadline must bound the entire synchronous Write, including
+// work done by any wrapper. Complete TLS handshakes before creating the
+// SDK connection; a directly supplied unhandshaken *tls.Conn disables
+// bounded writes.
 func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 	return func(o *connectionOptions) {
 		o.boundedWriteBaseline = &baseline
@@ -61,6 +66,7 @@ func WithBoundedExtensionWrites(baseline time.Time) ConnectionOption {
 // SupportsBoundedExtensionRequests reports whether WithBoundedExtensionWrites
 // is enabled and a finite write deadline can be set and the baseline restored.
 // Call during initialization, before advertising bounded delivery.
+// The probe checks the setter, not whether a wrapper's Write honors it.
 // If the baseline cannot be restored, Done closes.
 func (c *ClientSideConnection) SupportsBoundedExtensionRequests(ctx context.Context) bool {
 	w, ok := c.conn.w.(writeDeadlineSetter)
@@ -203,14 +209,7 @@ func (c *Connection) writeBoundedExtension(ctx context.Context, frame []byte, r 
 		return false, &RequestNotSentError{err}
 	}
 
-	n, err := c.w.Write(frame)
-	if err == nil && n != len(frame) {
-		err = io.ErrShortWrite
-	}
-	if err != nil && n > 0 && n < len(frame) {
-		c.invalidateWriter(err)
-	}
-	return true, err
+	return true, c.writeFrame(frame)
 }
 
 func (c *Connection) checkWriteAdmission(ctx context.Context, deadline time.Time) error {

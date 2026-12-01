@@ -899,7 +899,20 @@ func (c *Connection) sendMessage(msg anyMessage) error {
 	if c.writeBroken.Load() {
 		return ErrPeerDisconnected
 	}
-	_, err = c.w.Write(b)
+	return c.writeFrame(b)
+}
+
+// writeFrame runs with the writer gate held.
+func (c *Connection) writeFrame(frame []byte) error {
+	n, err := c.w.Write(frame)
+	if c.boundedWriteBaseline != nil && n != len(frame) {
+		if err == nil {
+			err = io.ErrShortWrite
+		}
+		if n > 0 && n < len(frame) {
+			c.invalidateWriter(err)
+		}
+	}
 	return err
 }
 
