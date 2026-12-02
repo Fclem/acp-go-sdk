@@ -258,11 +258,11 @@ func (r *BoundedExtensionRequest) Wait(ctx context.Context) (json.RawMessage, er
 		return nil, context.Canceled
 	default:
 	}
-	if ctx.Err() == context.Canceled {
-		return nil, context.Canceled
-	}
 	if !r.lateReply.observed.IsZero() {
 		return r.takeReply(ctx, r.lateReply, true)
+	}
+	if ctx.Err() == context.Canceled {
+		return r.drainReply(ctx, context.Canceled)
 	}
 	select {
 	case <-r.closed:
@@ -281,10 +281,18 @@ func (r *BoundedExtensionRequest) drainReply(ctx context.Context, wakeErr error)
 	defer r.replyMu.Unlock()
 	select {
 	case resp, ok := <-r.replies:
+		if !ok {
+			return nil, io.EOF
+		}
 		return r.takeReply(ctx, resp, ok)
 	default:
-		return nil, wakeErr
 	}
+	select {
+	case <-r.conn.Done():
+		return nil, ErrPeerDisconnected
+	default:
+	}
+	return nil, wakeErr
 }
 
 func (r *BoundedExtensionRequest) takeReply(ctx context.Context, reply boundedExtensionReply, ok bool) (json.RawMessage, error) {

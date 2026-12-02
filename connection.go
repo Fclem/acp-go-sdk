@@ -585,13 +585,13 @@ func (c *Connection) receive() {
 		}
 
 		var msg anyMessage
+		if c.hasPendingBounded.Load() && c.handleBoundedResponse(line) {
+			continue
+		}
 		if c.strictResponses {
 			err = msg.unmarshalStrict(line)
 		} else {
 			err = json.Unmarshal(line, &msg)
-		}
-		if c.hasPendingBounded.Load() && c.handleBoundedResponse(msg.Method, line) {
-			continue
 		}
 		if msg.ID != nil && msg.Method == "" && err == nil {
 			c.handleResponse(&msg)

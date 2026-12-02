@@ -24,7 +24,7 @@ func (r *BoundedExtensionRequest) publishReply(reply boundedExtensionReply, term
 	}
 }
 
-func (c *Connection) handleBoundedResponse(method string, line []byte) bool {
+func (c *Connection) handleBoundedResponse(line []byte) bool {
 	r := c.findBoundedResponse(line)
 	if r == nil {
 		return false
@@ -32,7 +32,9 @@ func (c *Connection) handleBoundedResponse(method string, line []byte) bool {
 	fields, valid := strictResponseFields(line, "id", "jsonrpc", "method", "params", "result", "error")
 	// Requests and responses have separate ID namespaces. An inbound call may
 	// use the same ID; only an envelope carrying both shapes is ambiguous.
-	if method != "" && fields["result"] == nil && fields["error"] == nil {
+	var method string
+	if json.Unmarshal(fields["method"], &method) == nil &&
+		method != "" && fields["result"] == nil && fields["error"] == nil {
 		return false
 	}
 	if valid && line[len(line)-1] == '\n' && utf8.Valid(line) {

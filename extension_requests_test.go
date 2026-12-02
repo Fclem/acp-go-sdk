@@ -417,6 +417,69 @@ func TestBoundedExtensionResponseRequiresCompleteFrame(t *testing.T) {
 	requireRemoteOrigin(t, err, false)
 }
 
+func TestBoundedExtensionWaitPrefersPeerDisconnect(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		ctx  func() (context.Context, context.CancelFunc)
+	}{
+		{
+			name: "caller canceled",
+			ctx: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+				return ctx, cancel
+			},
+		},
+		{
+			name: "caller deadline expired",
+			ctx: func() (context.Context, context.CancelFunc) {
+				return context.WithDeadline(context.Background(), time.Unix(1, 0))
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			connCtx, disconnect := context.WithCancelCause(context.Background())
+			disconnect(ErrPeerDisconnected)
+			ctx, cancel := tc.ctx()
+			defer cancel()
+			request := &BoundedExtensionRequest{
+				conn:    &Connection{ctx: connCtx},
+				replies: make(chan boundedExtensionReply),
+				closed:  make(chan struct{}),
+			}
+
+			_, err := request.Wait(ctx)
+			if !errors.Is(err, ErrPeerDisconnected) {
+				t.Fatalf("Wait error = %v, want peer disconnect", err)
+			}
+		})
+	}
+}
+
+func TestBoundedExtensionWaitPreservesBufferedReplyOnCancellation(t *testing.T) {
+	connCtx, disconnect := context.WithCancelCause(context.Background())
+	disconnect(ErrPeerDisconnected)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	request := &BoundedExtensionRequest{
+		conn:    &Connection{ctx: connCtx},
+		replies: make(chan boundedExtensionReply, 1),
+		closed:  make(chan struct{}),
+	}
+	request.replies <- boundedExtensionReply{
+		result:   json.RawMessage("{\"outcome\":\"injected\"}"),
+		observed: time.Now(),
+	}
+
+	if _, err := request.Wait(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("first Wait error = %v, want caller cancellation", err)
+	}
+	if raw, err := request.Wait(context.Background()); err != nil ||
+		string(raw) != "{\"outcome\":\"injected\"}" {
+		t.Fatalf("buffered reply after cancellation = %s, %v", raw, err)
+	}
+}
+
 func TestBoundedExtensionLateResponse(t *testing.T) {
 	ctx, client, peer, reader := testBoundedRPC(t)
 	start := beginBounded(client, ctx, nil, nil)
